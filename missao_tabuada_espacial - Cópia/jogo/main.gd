@@ -143,6 +143,18 @@ func _ready() -> void:
 	_goto_menu()
 
 
+func _exit_tree() -> void:
+	for player in players:
+		if is_instance_valid(player):
+			player.stop()
+			player.stream = null
+	players.clear()
+	if is_instance_valid(music_player):
+		music_player.stop()
+		music_player.stream = null
+	sfx.clear()
+
+
 func _update_size() -> void:
 	S = get_viewport_rect().size
 	K = minf(S.x / 1280.0, S.y / 720.0)
@@ -292,7 +304,8 @@ func _init_audio() -> void:
 	music_player.stream = _ambient_loop()
 	music_player.volume_db = linear_to_db(maxf(music_volume, 0.001))
 	add_child(music_player)
-	music_player.play()
+	if DisplayServer.get_name() != "headless":
+		music_player.play()
 
 
 func _ambient_loop() -> AudioStreamWAV:
@@ -342,7 +355,7 @@ func _tone(f0: float, f1: float, dur: float, vol: float = 0.4, noise: float = 0.
 
 
 func _play(sfx_name: String) -> void:
-	if muted or sfx_volume <= 0.001 or not sfx.has(sfx_name):
+	if DisplayServer.get_name() == "headless" or muted or sfx_volume <= 0.001 or not sfx.has(sfx_name):
 		return
 	var p: AudioStreamPlayer = players[player_idx]
 	player_idx = (player_idx + 1) % players.size()
