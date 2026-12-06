@@ -3,7 +3,7 @@ extends Node2D
 ## Tudo é desenhado por código: não precisa de imagens nem de áudio externos.
 ## Cena: um único Node2D (main.tscn) com este script.
 
-enum State { MENU, HOWTO, PLAYING, GAMEOVER, WIN }
+enum State { MENU, HOWTO, PLAYING, GAMEOVER, WIN, SETTINGS, CREDITS, EXIT }
 enum Phase { ACTIVE, FEEDBACK }
 
 # ---------------------------------------------------------------
@@ -35,6 +35,7 @@ var phase: int = Phase.ACTIVE
 var state_time := 0.0
 var S := Vector2(1280, 720)
 var K := 1.0
+var U := 1.0
 var t := 0.0
 var font: Font = ThemeDB.fallback_font
 
@@ -47,6 +48,13 @@ var best_score := 0
 var new_record := false
 var endless := false
 var is_halted := false
+var has_saved_run := false
+var return_state: int = State.MENU
+var language := "pt"
+var music_volume := 0.62
+var sfx_volume := 0.78
+var reduced_effects := false
+var fullscreen := false
 
 var question_text := ""
 var correct_answer := 0
@@ -81,11 +89,14 @@ var touches := {}
 var touch_mode := false
 var mouse_pos := Vector2(-1000, -1000)
 var buttons: Array = []
+var selected_button_index := 0
+var buttons_state := -1
 
 var muted := false
 var sfx := {}
 var players: Array = []
 var player_idx := 0
+var music_player: AudioStreamPlayer
 
 var fx: Node2D
 var sb_btn: StyleBoxFlat
@@ -128,12 +139,23 @@ func _ready() -> void:
 	_init_menu_asteroids()
 	_load_best()
 	_init_audio()
+	_apply_music_volume()
 	_goto_menu()
 
 
 func _update_size() -> void:
 	S = get_viewport_rect().size
 	K = minf(S.x / 1280.0, S.y / 720.0)
+	var pixel_scale := 1.0
+	if OS.has_feature("web"):
+		pixel_scale = clampf(float(JavaScriptBridge.eval("window.devicePixelRatio")), 1.0, 3.0)
+	else:
+		pixel_scale = clampf(DisplayServer.screen_get_scale(), 1.0, 3.0)
+	U = pixel_scale * minf(1.0, maxf(K, minf(S.x / (390.0 * pixel_scale), S.y / (480.0 * pixel_scale))))
+
+
+func _is_wide() -> bool:
+	return S.x >= 720.0 and S.x >= S.y * 1.15
 
 
 func _make_styles() -> void:
@@ -162,8 +184,8 @@ func _init_stars() -> void:
 
 func _init_menu_asteroids() -> void:
 	var vals := [56, 42, 72, 81, 63, 108]
-	var pos := [Vector2(0.10, 0.62), Vector2(0.90, 0.58), Vector2(0.24, 0.86), Vector2(0.78, 0.88), Vector2(0.50, 0.40), Vector2(0.95, 0.90)]
-	var rad := [60.0, 70.0, 48.0, 56.0, 0.0, 0.0]
+	var pos := [Vector2(0.06, 0.78), Vector2(0.94, 0.76), Vector2(0.09, 0.91), Vector2(0.91, 0.91), Vector2(0.50, 0.40), Vector2(0.95, 0.90)]
+	var rad := [34.0, 38.0, 30.0, 32.0, 0.0, 0.0]
 	for i in 4:
 		var a := {"val": vals[i], "p": pos[i], "r": rad[i], "ph": randf() * TAU, "rot": randf() * TAU, "spin": randf_range(-0.5, 0.5)}
 		_look(a)
@@ -185,14 +207,70 @@ func _look(a: Dictionary) -> void:
 
 func _load_best() -> void:
 	var cf := ConfigFile.new()
-	if cf.load(SAVE_PATH) == OK:
-		best_score = int(cf.get_value("game", "best", 0))
+	if cf.load(SAVE_PATH) != OK:
+		return
+	best_score = maxi(0, int(cf.get_value("game", "best", 0)))
+	language = str(cf.get_value("settings", "language", "pt"))
+	if language != "en":
+		language = "pt"
+	music_volume = clampf(float(cf.get_value("settings", "music_volume", music_volume)), 0.0, 1.0)
+	sfx_volume = clampf(float(cf.get_value("settings", "sfx_volume", sfx_volume)), 0.0, 1.0)
+	reduced_effects = bool(cf.get_value("settings", "reduced_effects", false))
+	fullscreen = bool(cf.get_value("settings", "fullscreen", false))
+	muted = bool(cf.get_value("settings", "muted", false))
+	has_saved_run = bool(cf.get_value("run", "active", false))
+	if has_saved_run:
+		score = clampi(int(cf.get_value("run", "score", 0)), 0, 100000000)
+		lives = clampi(int(cf.get_value("run", "lives", START_LIVES)), 1, START_LIVES)
+		answered = clampi(int(cf.get_value("run", "answered", 0)), 0, 1000000)
+		correct_count = clampi(int(cf.get_value("run", "correct_count", 0)), 0, answered)
+		streak = clampi(int(cf.get_value("run", "streak", 0)), 0, answered)
+		endless = bool(cf.get_value("run", "endless", false))
 
 
 func _save_best() -> void:
+	_save_profile()
+
+
+func _save_settings() -> void:
+	_save_profile()
+
+
+func _save_run() -> void:
+	if not endless and answered >= QUESTIONS_PER_LEVEL * LEVELS_IN_MISSION:
+		_clear_saved_run()
+		return
+	has_saved_run = true
+	_save_profile()
+
+
+func _clear_saved_run() -> void:
+	has_saved_run = false
+	_save_profile()
+
+
+func _save_profile() -> void:
 	var cf := ConfigFile.new()
 	cf.set_value("game", "best", best_score)
+	cf.set_value("settings", "language", language)
+	cf.set_value("settings", "music_volume", music_volume)
+	cf.set_value("settings", "sfx_volume", sfx_volume)
+	cf.set_value("settings", "reduced_effects", reduced_effects)
+	cf.set_value("settings", "fullscreen", fullscreen)
+	cf.set_value("settings", "muted", muted)
+	cf.set_value("run", "active", has_saved_run)
+	if has_saved_run:
+		cf.set_value("run", "score", score)
+		cf.set_value("run", "lives", lives)
+		cf.set_value("run", "answered", answered)
+		cf.set_value("run", "correct_count", correct_count)
+		cf.set_value("run", "streak", streak)
+		cf.set_value("run", "endless", endless)
 	cf.save(SAVE_PATH)
+
+
+func _tr(portuguese: String, english: String) -> String:
+	return portuguese if language == "pt" else english
 
 
 # ---------------------------------------------------------------
@@ -210,6 +288,32 @@ func _init_audio() -> void:
 		var p := AudioStreamPlayer.new()
 		add_child(p)
 		players.append(p)
+	music_player = AudioStreamPlayer.new()
+	music_player.stream = _ambient_loop()
+	music_player.volume_db = linear_to_db(maxf(music_volume, 0.001))
+	add_child(music_player)
+	music_player.play()
+
+
+func _ambient_loop() -> AudioStreamWAV:
+	var rate := 22050
+	var frames := rate * 8
+	var data := PackedByteArray()
+	data.resize(frames * 2)
+	for i in frames:
+		var clock := float(i) / float(rate)
+		var swell := 0.72 + 0.28 * sin(TAU * clock / 8.0)
+		var pad := sin(TAU * 110.0 * clock) * 0.52 + sin(TAU * 165.0 * clock) * 0.30 + sin(TAU * 220.0 * clock) * 0.18
+		var value := int(clampf(pad * swell * 0.08, -1.0, 1.0) * 32767.0)
+		data.encode_s16(i * 2, value)
+	var stream := AudioStreamWAV.new()
+	stream.format = AudioStreamWAV.FORMAT_16_BITS
+	stream.mix_rate = rate
+	stream.stereo = false
+	stream.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	stream.loop_end = frames
+	stream.data = data
+	return stream
 
 
 func _tone(f0: float, f1: float, dur: float, vol: float = 0.4, noise: float = 0.0, wave: int = 0) -> AudioStreamWAV:
@@ -238,13 +342,19 @@ func _tone(f0: float, f1: float, dur: float, vol: float = 0.4, noise: float = 0.
 
 
 func _play(sfx_name: String) -> void:
-	if muted or not sfx.has(sfx_name):
+	if muted or sfx_volume <= 0.001 or not sfx.has(sfx_name):
 		return
 	var p: AudioStreamPlayer = players[player_idx]
 	player_idx = (player_idx + 1) % players.size()
 	p.stream = sfx[sfx_name]
-	p.volume_db = -4.0
+	p.volume_db = linear_to_db(maxf(sfx_volume, 0.001)) - 4.0
 	p.play()
+
+
+func _apply_music_volume() -> void:
+	if is_instance_valid(music_player):
+		music_player.volume_db = linear_to_db(maxf(music_volume, 0.001))
+		music_player.stream_paused = muted or music_volume <= 0.001
 
 
 # ---------------------------------------------------------------
@@ -277,6 +387,25 @@ func _start_game() -> void:
 	state_time = 0.0
 	intro_pending = false
 	_start_intro()
+	_save_run()
+
+
+func _resume_run() -> void:
+	if not has_saved_run:
+		return
+	is_halted = false
+	state = State.PLAYING
+	state_time = 0.0
+	recent.clear()
+	asteroids.clear()
+	bolts.clear()
+	particles.clear()
+	rings.clear()
+	floaters.clear()
+	cam = Vector2.ZERO
+	cam_vel = Vector2.ZERO
+	intro_pending = false
+	_start_intro()
 
 
 func _continue_endless() -> void:
@@ -285,6 +414,7 @@ func _continue_endless() -> void:
 	state_time = 0.0
 	is_halted = false
 	_start_intro()
+	_save_run()
 
 
 func _game_over() -> void:
@@ -306,20 +436,21 @@ func _finish_run() -> void:
 		best_score = score
 		new_record = true
 		_save_best()
+	_clear_saved_run()
 
 
 ## Mostra o aviso de nível e depois começa a pergunta.
 func _start_intro() -> void:
 	var lvl := _level()
-	banner_text = "NÍVEL %d" % lvl
-	banner_sub = "Tabuada do 2 ao %d" % _max_factor()
+	banner_text = _tr("NÍVEL %d", "LEVEL %d") % lvl
+	banner_sub = _tr("Tabuada do 2 ao %d", "Tables from 2 to %d") % _max_factor()
 	if endless:
-		banner_sub += "  •  Modo infinito"
+		banner_sub += _tr("  •  Modo infinito", "  •  Endless mode")
 	banner_timer = 1.9
 	phase = Phase.FEEDBACK
 	feedback_text = ""
 	feedback_timer = 1.9
-	question_text = "Prepare-se!"
+	question_text = _tr("Prepare-se!", "Get ready!")
 	asteroids.clear()
 	_play("level")
 
@@ -338,6 +469,10 @@ func _max_factor() -> int:
 
 func _ast_count() -> int:
 	return mini(4 + floori((_level() - 1) * 0.5), 6)
+
+
+func _asteroid_world_radius() -> float:
+	return AST_RADIUS * (1.25 if not _is_wide() else 1.0)
 
 
 func _speed() -> float:
@@ -370,17 +505,19 @@ func _new_question() -> void:
 	q_a = a
 	q_b = b
 	correct_answer = a * b
-	question_text = "Quanto é %d × %d ?" % [a, b]
+	question_text = _tr("Quanto é %d × %d?", "What is %d × %d?") % [a, b]
 	feedback_text = ""
 
 	var n := _ast_count()
 	var opts := _make_options(a, b, n)
 	opts.shuffle()
 	asteroids.clear()
+	var horizontal_span := WORLD_X * (1.35 if not _is_wide() else 1.0)
+	var vertical_span := WORLD_Y * (1.35 if not _is_wide() else 1.0)
 	for i in n:
-		var ax := -WORLD_X + 2.0 * WORLD_X * float(i) / float(n - 1)
+		var ax := -horizontal_span + 2.0 * horizontal_span * float(i) / float(n - 1)
 		var ast := {
-			"val": opts[i], "x": ax, "y": randf_range(-WORLD_Y, WORLD_Y),
+			"val": opts[i], "x": ax, "y": randf_range(-vertical_span, vertical_span),
 			"off": randf_range(0.0, 0.16), "ph": randf() * TAU,
 			"rot": randf() * TAU, "spin": randf_range(-0.7, 0.7), "alive": true,
 		}
@@ -425,7 +562,7 @@ func _proj(w: Vector2, d: float) -> Vector2:
 func _resolve_hit(a: Dictionary) -> void:
 	var ad: float = ast_d + float(a["off"])
 	var sp := _proj(_ast_world(a), ad)
-	var r_px := AST_RADIUS * K / ad
+	var r_px := _asteroid_world_radius() * K / ad
 	var eq := "%d × %d = %d" % [q_a, q_b, correct_answer]
 	if int(a["val"]) == correct_answer:
 		score += POINTS_PER_HIT
@@ -434,7 +571,7 @@ func _resolve_hit(a: Dictionary) -> void:
 		_explode(sp, r_px, Color(0.3, 1.0, 0.6), 80)
 		floaters.append({"p": sp, "t": 0.0, "txt": "+%d" % POINTS_PER_HIT, "col": Color(0.5, 1.0, 0.7)})
 		_flash(Color(0.3, 1.0, 0.6), 0.18)
-		var praise: Array = ["Correto!", "Isso mesmo!", "Perfeito!", "Boa!", "Excelente!"]
+		var praise: Array = ["Correto!", "Isso mesmo!", "Perfeito!", "Boa!", "Excelente!"] if language == "pt" else ["Correct!", "That's it!", "Perfect!", "Nice!", "Excellent!"]
 		feedback_text = "%s %s" % [praise[randi() % praise.size()], eq]
 		feedback_good = true
 		feedback_timer = 1.0
@@ -447,7 +584,7 @@ func _resolve_hit(a: Dictionary) -> void:
 		floaters.append({"p": sp, "t": 0.0, "txt": "-1 VIDA", "col": Color(1.0, 0.45, 0.4)})
 		shake = 16.0
 		_flash(Color(1.0, 0.2, 0.2), 0.3)
-		feedback_text = "Ops! %s" % eq
+		feedback_text = _tr("Ops! %s", "Not quite! %s") % eq
 		feedback_good = false
 		feedback_timer = 2.3
 		_play("bad")
@@ -457,12 +594,12 @@ func _resolve_hit(a: Dictionary) -> void:
 func _timeout() -> void:
 	for a in asteroids:
 		var ad: float = ast_d + float(a["off"])
-		_explode(_proj(_ast_world(a), ad), AST_RADIUS * K / ad, Color(1.0, 0.45, 0.25), 24)
+		_explode(_proj(_ast_world(a), ad), _asteroid_world_radius() * K / ad, Color(1.0, 0.45, 0.25), 24)
 	lives -= 1
 	streak = 0
 	shake = 22.0
 	_flash(Color(1.0, 0.2, 0.2), 0.35)
-	feedback_text = "Tempo esgotado! %d × %d = %d" % [q_a, q_b, correct_answer]
+	feedback_text = _tr("Tempo esgotado! %d × %d = %d", "Time's up! %d × %d = %d") % [q_a, q_b, correct_answer]
 	feedback_good = false
 	feedback_timer = 2.3
 	_play("bad")
@@ -474,6 +611,8 @@ func _end_round() -> void:
 	answered += 1
 	asteroids.clear()
 	phase = Phase.FEEDBACK
+	if lives > 0:
+		_save_run()
 	if lives > 0 and answered % QUESTIONS_PER_LEVEL == 0:
 		intro_pending = true
 
@@ -484,7 +623,8 @@ func _flash(c: Color, amount: float) -> void:
 
 
 func _explode(p: Vector2, r: float, col: Color, n: int) -> void:
-	for i in n:
+	var particle_count := maxi(12, int(n / 3)) if reduced_effects else n
+	for i in particle_count:
 		var ang := randf() * TAU
 		var dir := Vector2(cos(ang), sin(ang))
 		var life := randf_range(0.4, 1.1)
@@ -508,8 +648,11 @@ func _input(event: InputEvent) -> void:
 			_on_press(event.position)
 		else:
 			touches.erase(event.index)
+			if state == State.SETTINGS:
+				_save_settings()
 	elif event is InputEventScreenDrag:
 		touches[event.index] = event.position
+		_drag_audio_slider(event.position)
 	elif event is InputEventMouseButton:
 		if event.device == InputEvent.DEVICE_ID_EMULATION:
 			return
@@ -520,12 +663,16 @@ func _input(event: InputEvent) -> void:
 				_on_press(event.position)
 			else:
 				touches.erase(-1)
+				if state == State.SETTINGS:
+					_save_settings()
 	elif event is InputEventMouseMotion:
 		if event.device == InputEvent.DEVICE_ID_EMULATION:
 			return
 		mouse_pos = event.position
 		if touches.has(-1):
 			touches[-1] = event.position
+		if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+			_drag_audio_slider(event.position)
 	elif event is InputEventKey:
 		if event.pressed and not event.echo:
 			_on_key(event.keycode)
@@ -534,19 +681,51 @@ func _input(event: InputEvent) -> void:
 func _on_key(k: int) -> void:
 	if k == KEY_M:
 		muted = not muted
+		_apply_music_volume()
+		_save_settings()
 		return
+	if k == KEY_TAB or k == KEY_DOWN or k == KEY_RIGHT:
+		if not buttons.is_empty():
+			selected_button_index = (selected_button_index + 1) % buttons.size()
+		return
+	if k == KEY_UP or k == KEY_LEFT:
+		if not buttons.is_empty():
+			selected_button_index = posmod(selected_button_index - 1, buttons.size())
+		return
+	if k == KEY_ENTER or k == KEY_KP_ENTER:
+		if not buttons.is_empty() and (state != State.PLAYING or is_halted):
+			selected_button_index = clampi(selected_button_index, 0, buttons.size() - 1)
+			_do_button(buttons[selected_button_index]["id"])
+			return
+	if k == KEY_F11:
+		_toggle_fullscreen()
+		return
+	if k == KEY_ESCAPE:
+		if state == State.PLAYING:
+			is_halted = not is_halted
+			if is_halted:
+				_save_run()
+			return
+		if state == State.HOWTO or state == State.SETTINGS or state == State.CREDITS or state == State.EXIT:
+			_return_from_overlay()
+			return
 	match state:
 		State.MENU:
 			if k == KEY_ENTER or k == KEY_KP_ENTER or k == KEY_SPACE:
 				_start_game()
 		State.HOWTO:
 			if k == KEY_ENTER or k == KEY_KP_ENTER or k == KEY_SPACE:
-				_start_game()
-			elif k == KEY_ESCAPE:
-				_goto_menu()
+				if return_state == State.SETTINGS:
+					_return_from_overlay()
+				else:
+					_start_game()
 		State.PLAYING:
-			if k == KEY_P or k == KEY_ESCAPE:
+			if is_halted and (k == KEY_ENTER or k == KEY_KP_ENTER or k == KEY_SPACE):
+				is_halted = false
+			elif k == KEY_P:
 				is_halted = not is_halted
+				if is_halted:
+					_save_run()
 		State.GAMEOVER, State.WIN:
 			if state_time > 0.8 and (k == KEY_ENTER or k == KEY_KP_ENTER):
 				_start_game()
@@ -555,9 +734,10 @@ func _on_key(k: int) -> void:
 func _on_press(pos: Vector2) -> void:
 	if _sound_rect().has_point(pos):
 		muted = not muted
+		_apply_music_volume()
+		_save_settings()
 		return
-	if is_halted:
-		is_halted = false
+	if state == State.SETTINGS and _set_audio_slider(pos):
 		return
 	for b in buttons:
 		var r: Rect2 = b["rect"]
@@ -570,57 +750,170 @@ func _do_button(id: String) -> void:
 	match id:
 		"start":
 			_start_game()
+		"continue":
+			_resume_run()
+		"resume":
+			is_halted = false
+		"restart":
+			_start_game()
 		"how":
+			return_state = state
 			state = State.HOWTO
 			state_time = 0.0
+		"controls":
+			return_state = State.SETTINGS
+			state = State.HOWTO
+			state_time = 0.0
+		"settings":
+			return_state = state
+			state = State.SETTINGS
+			state_time = 0.0
+		"credits":
+			return_state = State.MENU
+			state = State.CREDITS
+			state_time = 0.0
+		"language":
+			language = "en" if language == "pt" else "pt"
+			_save_settings()
+		"fullscreen":
+			_toggle_fullscreen()
+		"effects":
+			reduced_effects = not reduced_effects
+			_save_settings()
+		"back":
+			_return_from_overlay()
 		"menu":
+			if state == State.PLAYING and is_halted:
+				_save_run()
 			_goto_menu()
 		"endless":
 			_continue_endless()
+		"exit":
+			if OS.has_feature("web"):
+				state = State.EXIT
+				state_time = 0.0
+			else:
+				get_tree().quit()
+
+
+func _return_from_overlay() -> void:
+	state = return_state
+	state_time = 0.0
+	cam_vel = Vector2.ZERO
+
+
+func _toggle_fullscreen() -> void:
+	fullscreen = not fullscreen
+	DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN if fullscreen else DisplayServer.WINDOW_MODE_WINDOWED)
+	_update_size()
+	_save_settings()
 
 
 func _build_buttons() -> void:
+	if buttons_state != state:
+		buttons_state = state
+		selected_button_index = 0
+	var wide := _is_wide()
 	match state:
 		State.MENU:
-			_layout_buttons([["start", "INICIAR MISSÃO"], ["how", "COMO JOGAR"]], S.y * 0.58, 76.0, false)
+			var defs := [["start", _tr("INICIAR MISSÃO", "START MISSION")]]
+			if has_saved_run:
+				defs.append(["continue", _tr("CONTINUAR MISSÃO", "CONTINUE MISSION")])
+			defs.append_array([["how", _tr("COMO JOGAR", "HOW TO PLAY")], ["settings", _tr("CONFIGURAÇÕES", "SETTINGS")], ["credits", _tr("CRÉDITOS", "CREDITS")], ["exit", _tr("SAIR", "EXIT")]])
+			_layout_grid_buttons(defs, S.y * (0.50 if wide else 0.45), 56.0 * U if wide else 48.0 * U, 2 if wide else 1)
 		State.HOWTO:
-			_layout_buttons([["menu", "VOLTAR"], ["start", "INICIAR MISSÃO"]], S.y - 96.0 * K, 64.0, true)
+			var help_defs := [["back", _tr("VOLTAR", "BACK")]]
+			if return_state != State.SETTINGS:
+				help_defs.append(["start", _tr("INICIAR MISSÃO", "START MISSION")])
+			_layout_grid_buttons(help_defs, S.y - (84.0 if wide else 142.0) * U, 56.0 * U, 2 if wide else 1)
+		State.SETTINGS:
+			var settings_defs := [
+				["language", _tr("IDIOMA: PORTUGUÊS", "LANGUAGE: ENGLISH")],
+				["fullscreen", _tr("TELA CHEIA: %s", "FULLSCREEN: %s") % _tr("LIGADA", "ON") if fullscreen else _tr("TELA CHEIA: %s", "FULLSCREEN: %s") % _tr("DESLIGADA", "OFF")],
+				["effects", _tr("EFEITOS REDUZIDOS: %s", "REDUCED EFFECTS: %s") % _tr("SIM", "ON") if reduced_effects else _tr("EFEITOS REDUZIDOS: %s", "REDUCED EFFECTS: %s") % _tr("NÃO", "OFF")],
+				["controls", _tr("CONTROLES", "CONTROLS")],
+				["back", _tr("VOLTAR", "BACK")]
+			]
+			_layout_grid_buttons(settings_defs, S.y * (0.58 if wide else 0.56), 52.0 * U, 2 if wide else 1)
+		State.CREDITS, State.EXIT:
+			_layout_grid_buttons([["back", _tr("VOLTAR AO MENU", "BACK TO MENU")]], S.y * 0.74, 58.0 * U, 1)
+		State.PLAYING:
+			if is_halted:
+				_layout_grid_buttons([["resume", _tr("RETOMAR", "RESUME")], ["restart", _tr("RECOMEÇAR", "RESTART")], ["settings", _tr("CONFIGURAÇÕES", "SETTINGS")], ["menu", _tr("MENU INICIAL", "MAIN MENU")]], S.y * 0.55, 56.0 * U, 2 if wide else 1)
+			else:
+				buttons.clear()
 		State.GAMEOVER:
-			_layout_buttons([["start", "JOGAR NOVAMENTE"], ["menu", "MENU INICIAL"]], S.y * 0.62, 66.0, false)
+			_layout_grid_buttons([["start", _tr("JOGAR NOVAMENTE", "PLAY AGAIN")], ["menu", _tr("MENU INICIAL", "MAIN MENU")]], S.y * 0.63, 58.0 * U, 2 if wide else 1)
 		State.WIN:
-			_layout_buttons([["start", "JOGAR NOVAMENTE"], ["endless", "CONTINUAR (MODO INFINITO)"], ["menu", "MENU INICIAL"]], S.y * 0.58, 62.0, false)
-		_:
-			buttons.clear()
+			_layout_grid_buttons([["start", _tr("JOGAR NOVAMENTE", "PLAY AGAIN")], ["endless", _tr("MODO INFINITO", "ENDLESS MODE")], ["menu", _tr("MENU INICIAL", "MAIN MENU")]], S.y * 0.61, 56.0 * U, 2 if wide else 1)
 
 
 func _layout_buttons(defs: Array, top: float, h: float, horizontal: bool) -> void:
+	_layout_grid_buttons(defs, top, h * U, 2 if horizontal and _is_wide() else 1)
+
+
+func _layout_grid_buttons(defs: Array, top: float, h: float, columns: int) -> void:
 	buttons.clear()
-	var w := 540.0 * K
-	var hh := h * K
-	var gap := 16.0 * K
-	if horizontal:
-		var total := defs.size() * w + (defs.size() - 1) * gap
-		var x := S.x * 0.5 - total * 0.5
-		for d in defs:
-			buttons.append({"id": d[0], "text": d[1], "rect": Rect2(x, top, w, hh)})
-			x += w + gap
+	if defs.is_empty():
+		return
+	var cols := mini(maxi(columns, 1), defs.size())
+	var gap := 12.0 * U
+	var w := minf(520.0 * U, (S.x - 36.0 * U - gap * float(cols - 1)) / float(cols))
+	var hh := h
+	for i in defs.size():
+		var row := int(i / cols)
+		var col := i % cols
+		var in_row := mini(cols, defs.size() - row * cols)
+		var row_width := float(in_row) * w + float(in_row - 1) * gap
+		var x := S.x * 0.5 - row_width * 0.5 + float(col) * (w + gap)
+		var y := top + float(row) * (hh + gap)
+		buttons.append({"id": defs[i][0], "text": defs[i][1], "rect": Rect2(x, y, w, hh)})
+
+
+func _audio_slider_rect(index: int) -> Rect2:
+	var w := minf(360.0 * U, S.x - 72.0 * U)
+	var y := S.y * (0.34 if index == 0 else 0.45)
+	return Rect2((S.x - w) * 0.5, y, w, 18.0 * U)
+
+
+func _set_audio_slider_value(index: int, value: float) -> void:
+	if index == 0:
+		music_volume = value
+		_apply_music_volume()
 	else:
-		var y := top
-		for d in defs:
-			buttons.append({"id": d[0], "text": d[1], "rect": Rect2(S.x * 0.5 - w * 0.5, y, w, hh)})
-			y += hh + gap
+		sfx_volume = value
+
+
+func _set_audio_slider(pos: Vector2) -> bool:
+	for index in 2:
+		var rect := _audio_slider_rect(index)
+		var hitbox := rect.grow_individual(0.0, 12.0 * U, 0.0, 12.0 * U)
+		if hitbox.has_point(pos):
+			_set_audio_slider_value(index, clampf((pos.x - rect.position.x) / rect.size.x, 0.0, 1.0))
+			_save_settings()
+			return true
+	return false
+
+
+func _drag_audio_slider(pos: Vector2) -> void:
+	if state != State.SETTINGS:
+		return
+	for index in 2:
+		var rect := _audio_slider_rect(index)
+		if absf(pos.y - rect.get_center().y) <= 28.0 * U:
+			_set_audio_slider_value(index, clampf((pos.x - rect.position.x) / rect.size.x, 0.0, 1.0))
 
 
 func _sound_rect() -> Rect2:
-	return Rect2(S.x - 66.0 * K, 16.0 * K, 50.0 * K, 50.0 * K)
+	return Rect2(S.x - 66.0 * U, 16.0 * U, 50.0 * U, 50.0 * U)
 
 
 func _joy_center() -> Vector2:
-	return Vector2(150.0 * K, S.y - 150.0 * K)
+	return Vector2(104.0 * U, S.y - 124.0 * U)
 
 
 func _fire_center() -> Vector2:
-	return Vector2(S.x - 150.0 * K, S.y - 150.0 * K)
+	return Vector2(S.x - 104.0 * U, S.y - 124.0 * U)
 
 
 func _touch_dir() -> Vector2:
@@ -629,9 +922,9 @@ func _touch_dir() -> Vector2:
 	var jc := _joy_center()
 	for k in touches:
 		var p: Vector2 = touches[k]
-		if p.distance_to(jc) < 190.0 * K:
-			var d := (p - jc) / (80.0 * K)
-			if d.length() < 0.18:
+		if p.distance_to(jc) < 106.0 * U:
+			var d := (p - jc) / (68.0 * U)
+			if d.length() < 0.16:
 				return Vector2.ZERO
 			return d.limit_length(1.0)
 	return Vector2.ZERO
@@ -641,7 +934,7 @@ func _touch_fire() -> bool:
 	var fc := _fire_center()
 	for k in touches:
 		var p: Vector2 = touches[k]
-		if p.distance_to(fc) < 95.0 * K:
+		if p.distance_to(fc) < 66.0 * U:
 			return true
 	return false
 
@@ -741,7 +1034,7 @@ func _update_play(dt: float) -> void:
 			for a in asteroids:
 				var ad: float = ast_d + float(a["off"])
 				if ad >= old_d - 0.03 and ad <= float(b["d"]) + 0.03:
-					if _ast_world(a).distance_to(b["w"]) < AST_RADIUS:
+					if _ast_world(a).distance_to(b["w"]) < _asteroid_world_radius():
 						b["d"] = 99.0
 						_resolve_hit(a)
 						break
@@ -793,6 +1086,12 @@ func _draw() -> void:
 			_draw_end(false)
 		State.WIN:
 			_draw_end(true)
+		State.SETTINGS:
+			_draw_settings()
+		State.CREDITS:
+			_draw_credits()
+		State.EXIT:
+			_draw_exit()
 	_draw_buttons()
 	_draw_sound_icon()
 	if flash > 0.0:
@@ -817,8 +1116,10 @@ func _draw_background() -> void:
 		var par: float = pl["par"]
 		var c := Vector2(S.x * pp.x, S.y * pp.y) - cam * par * K
 		_draw_planet(c, float(pl["r"]) * K, pl["col"], pl["ring"])
-	for sv in stars:
-		var s: Vector3 = sv
+	for star_index in stars.size():
+		if reduced_effects and star_index % 2 == 1:
+			continue
+		var s: Vector3 = stars[star_index]
 		var base := Vector2(s.x, s.y) - cam * 0.6
 		var c := S * 0.5 + base * K / s.z
 		if c.x < -50.0 or c.x > S.x + 50.0 or c.y < -50.0 or c.y > S.y + 50.0:
@@ -886,7 +1187,7 @@ func _draw_asteroid(c: Vector2, r: float, a: Dictionary, glow: float = 0.0) -> v
 
 
 func _txt(text: String, pos: Vector2, size: float, col: Color, align: int = 1, outline: float = 6.0) -> void:
-	_txt_px(text, pos, size * K, col, align, outline * K)
+	_txt_px(text, pos, size * U, col, align, outline * U)
 
 
 ## Texto com tamanho já em pixels de tela. pos = centro vertical da linha.
@@ -923,13 +1224,14 @@ func _draw_buttons() -> void:
 		var b: Dictionary = buttons[i]
 		var r: Rect2 = b["rect"]
 		var hover := r.has_point(mouse_pos)
+		var focused := i == selected_button_index
 		var sb: StyleBoxFlat = sb_btn
-		if hover:
+		if hover or focused:
 			sb = sb_btn_hover
 		elif b["id"] == "start":
 			sb = sb_primary
 		draw_style_box(sb, r)
-		_txt(b["text"], r.get_center(), 30.0, Color(1, 1, 1), 1, 4.0)
+		_txt(b["text"], r.get_center(), 28.0, Color(1, 1, 1), 1, 3.0)
 
 
 func _draw_sound_icon() -> void:
@@ -950,40 +1252,92 @@ func _draw_sound_icon() -> void:
 
 
 func _draw_menu() -> void:
-	for a in menu_asts:
-		var pp: Vector2 = a["p"]
-		var c := Vector2(S.x * pp.x, S.y * pp.y) + Vector2(sin(t * 0.4 + float(a["ph"])) * 20.0, cos(t * 0.3 + float(a["ph"])) * 14.0) * K
-		_draw_asteroid(c, float(a["r"]) * K, a)
+	if _is_wide():
+		for a in menu_asts:
+			var pp: Vector2 = a["p"]
+			var c := Vector2(S.x * pp.x, S.y * pp.y) + Vector2(sin(t * 0.4 + float(a["ph"])) * 20.0, cos(t * 0.3 + float(a["ph"])) * 14.0) * K
+			_draw_asteroid(c, float(a["r"]) * K, a)
 	var cx := S.x * 0.5
-	_txt("MISSÃO", Vector2(cx, S.y * 0.14), 40.0, Color(0.5, 0.95, 1.0), 1, 6.0)
-	_txt("TABUADA ESPACIAL", Vector2(cx, S.y * 0.27), 88.0, Color(1.0, 1.0, 1.0), 1, 12.0)
-	_txt("Destrua o asteroide com a resposta certa!", Vector2(cx, S.y * 0.42), 30.0, Color(0.7, 0.9, 1.0), 1, 5.0)
+	var signature_center := Vector2(cx, S.y * 0.275)
+	draw_arc(signature_center, 68.0 * U, t * 0.08, t * 0.08 + TAU * 0.86, 72, Color(0.3, 0.82, 1.0, 0.22), 1.5 * U, true)
+	draw_arc(signature_center, 82.0 * U, -t * 0.05, -t * 0.05 + TAU * 0.72, 72, Color(0.92, 0.61, 0.3, 0.18), 1.0 * U, true)
+	_txt(_tr("MISSÃO DE TREINO", "TRAINING MISSION"), Vector2(cx, S.y * 0.13), 21.0, Color(0.48, 0.9, 1.0), 1, 3.0)
+	if not _is_wide():
+		_txt(_tr("TABUADA", "SPACE"), Vector2(cx, S.y * 0.23), 55.0, Color(0.96, 0.98, 1.0), 1, 8.0)
+		_txt(_tr("ESPACIAL", "TABLES"), Vector2(cx, S.y * 0.30), 50.0, Color(0.58, 0.88, 1.0), 1, 7.0)
+		_txt(_tr("Resolva. Mire. Dispare.", "Solve. Aim. Fire."), Vector2(cx, S.y * 0.365), 19.0, Color(0.8, 0.9, 1.0), 1, 3.0)
+	else:
+		_txt(_tr("TABUADA ESPACIAL", "SPACE TABLES"), Vector2(cx, S.y * 0.265), 76.0, Color(0.96, 0.98, 1.0), 1, 10.0)
+		_txt(_tr("Resolva a multiplicação. Proteja sua nave.", "Solve the equation. Protect your ship."), Vector2(cx, S.y * 0.38), 26.0, Color(0.8, 0.9, 1.0), 1, 4.0)
 	if best_score > 0:
-		_txt("RECORDE: %d" % best_score, Vector2(cx, S.y * 0.50), 26.0, Color(1.0, 0.85, 0.3), 1, 5.0)
-	_txt("Setas/WASD mover  •  Espaço atirar  •  M som", Vector2(cx, S.y - 30.0 * K), 20.0, Color(0.6, 0.75, 0.9), 1, 4.0)
+		_txt(_tr("RECORDE  %d", "BEST  %d") % best_score, Vector2(cx, S.y * (0.445 if _is_wide() else 0.41)), 20.0, Color(1.0, 0.8, 0.42), 1, 3.0)
+	if has_saved_run:
+		_txt(_tr("MISSÃO SALVA · NÍVEL %d", "SAVED RUN · LEVEL %d") % _level(), Vector2(cx, S.y * (0.475 if _is_wide() else 0.435)), 17.0, Color(0.56, 0.88, 1.0), 1, 2.0)
+	_txt(_tr("WASD / SETAS · ESPAÇO · P PAUSA", "WASD / ARROWS · SPACE · P PAUSE"), Vector2(cx, S.y - 24.0 * U), 15.0, Color(0.62, 0.76, 0.9), 1, 2.0)
 
 
 func _draw_howto() -> void:
 	var cx := S.x * 0.5
-	var pr := Rect2(cx - 520.0 * K, 56.0 * K, 1040.0 * K, S.y - 190.0 * K)
+	var panel_width := minf(1040.0 * U, S.x - 32.0 * U)
+	var pr := Rect2(cx - panel_width * 0.5, 24.0 * U, panel_width, S.y - 184.0 * U)
 	draw_style_box(sb_panel, pr)
-	_txt("COMO JOGAR", Vector2(cx, pr.position.y + 50.0 * K), 50.0, Color(0.5, 0.95, 1.0), 1, 6.0)
-	var lines: Array = [
-		"Leia a pergunta no topo da tela. Ex.: Quanto é 7 × 8 ?",
-		"Mova a nave: SETAS ou W A S D  (no celular, use o joystick).",
-		"Atire com ESPAÇO (ou botão FOGO) só no asteroide com a resposta CERTA.",
-		"Acertou: +100 pontos!   Errou ou deixou passar: -1 vida.",
-		"Você tem 3 vidas. A cada pergunta, os asteroides ficam mais rápidos.",
-		"Complete 5 níveis (25 perguntas) para vencer!   P = pausa   M = som",
+	_txt(_tr("CONTROLES E MISSÃO", "CONTROLS AND MISSION") if _is_wide() else _tr("CONTROLES", "CONTROLS"), Vector2(cx, pr.position.y + 50.0 * U), 34.0 if _is_wide() else 30.0, Color(0.5, 0.95, 1.0), 1, 4.0)
+	var desktop_lines: Array = [
+		_tr("Resolva a multiplicação no topo da tela.", "Solve the multiplication at the top."),
+		_tr("Mova com WASD, setas ou joystick virtual.", "Move with WASD, arrows, or the virtual stick."),
+		_tr("Espaço / FOGO dispara. Mire na resposta certa.", "Space / FIRE shoots. Aim for the right answer."),
+		_tr("Erro ou impacto custa uma vida.", "A wrong shot or impact costs one life."),
+		_tr("Complete 5 níveis (25 perguntas) para vencer.", "Clear 5 levels (25 questions) to win."),
+		_tr("P pausa · M alterna o som · Esc volta", "P pauses · M toggles sound · Esc goes back"),
 	]
-	var y := pr.position.y + 125.0 * K
+	var compact_lines: Array = [
+		_tr("Resolva a conta no topo.", "Solve the equation above."),
+		_tr("Mova: WASD, setas ou joystick.", "Move: WASD, arrows, or joystick."),
+		_tr("Espaço / FOGO mira e dispara.", "Space / FIRE aims and shoots."),
+		_tr("Erro ou impacto custa uma vida.", "A miss or impact costs one life."),
+		_tr("5 níveis · 25 perguntas.", "5 levels · 25 questions."),
+		_tr("P pausa · M som · Esc volta.", "P pause · M sound · Esc back."),
+	]
+	var lines: Array = desktop_lines if _is_wide() else compact_lines
+	var line_size := 21.0 * U if _is_wide() else 16.0 * U
+	var y := pr.position.y + 112.0 * U
 	for i in lines.size():
-		var cp := Vector2(pr.position.x + 56.0 * K, y)
-		draw_circle(cp, 17.0 * K, Color(0.1, 0.4, 0.6))
-		draw_arc(cp, 17.0 * K, 0.0, TAU, 28, Color(0.5, 0.95, 1.0), 2.0 * K, true)
-		_txt_px(str(i + 1), cp, 20.0 * K, Color(1, 1, 1), 1, 0.0)
-		_txt_px(lines[i], Vector2(pr.position.x + 92.0 * K, y), 24.0 * K, Color(0.92, 0.97, 1.0), 0, 3.0 * K)
-		y += 58.0 * K
+		var point := Vector2(pr.position.x + 34.0 * U, y)
+		draw_circle(point, 4.0 * U, Color(0.42, 0.88, 1.0))
+		_txt_px(lines[i], Vector2(pr.position.x + 54.0 * U, y), line_size, Color(0.92, 0.97, 1.0), 0, 1.5 * U)
+		y += line_size * 2.0
+
+
+func _draw_settings() -> void:
+	var cx := S.x * 0.5
+	var panel := Rect2(16.0 * U, 18.0 * U, S.x - 32.0 * U, S.y - 36.0 * U)
+	draw_style_box(sb_panel, panel)
+	_txt(_tr("CONFIGURAÇÕES", "SETTINGS"), Vector2(cx, S.y * 0.17), 40.0, Color(0.55, 0.92, 1.0), 1, 5.0)
+	var labels := [_tr("MÚSICA", "MUSIC"), _tr("EFEITOS SONOROS", "SOUND EFFECTS")]
+	var values := [music_volume, sfx_volume]
+	for index in 2:
+		var slider := _audio_slider_rect(index)
+		var label_y := slider.position.y - 14.0 * U
+		_txt(labels[index], Vector2(cx, label_y), 17.0, Color(0.8, 0.9, 1.0), 1, 2.0)
+		draw_rect(slider, Color(0.02, 0.05, 0.14, 0.92), true)
+		draw_rect(Rect2(slider.position, Vector2(slider.size.x * values[index], slider.size.y)), Color(0.25, 0.78, 1.0), true)
+		draw_arc(Vector2(slider.position.x + slider.size.x * values[index], slider.get_center().y), 8.0 * U, 0.0, TAU, 24, Color(0.94, 0.98, 1.0), 2.5 * U, true)
+		_txt("%d%%" % roundi(values[index] * 100.0), Vector2(slider.end.x - 8.0 * U, label_y), 15.0, Color(0.75, 0.9, 1.0), 2, 1.5)
+	_txt(_tr("Arraste os controles para ajustar o volume.", "Drag the sliders to adjust volume."), Vector2(cx, S.y * 0.52), 16.0, Color(0.6, 0.76, 0.9), 1, 1.5)
+
+
+func _draw_credits() -> void:
+	var cx := S.x * 0.5
+	_txt(_tr("CRÉDITOS", "CREDITS"), Vector2(cx, S.y * 0.28), 54.0 if _is_wide() else 38.0, Color(0.55, 0.92, 1.0), 1, 6.0)
+	_txt(_tr("MISSÃO TABUADA ESPACIAL", "SPACE TABLES MISSION"), Vector2(cx, S.y * 0.43), 34.0 if _is_wide() else 25.0, Color(0.96, 0.98, 1.0), 1, 4.0)
+	_txt(_tr("Uma aventura de matemática feita para jogar.", "A math adventure made to be played."), Vector2(cx, S.y * 0.53), 23.0 if _is_wide() else 17.0, Color(0.76, 0.87, 0.98), 1, 3.0)
+	_txt(_tr("Arte procedural · áudio sintetizado · Godot 4", "Procedural art · synthesized audio · Godot 4"), Vector2(cx, S.y * 0.61), 18.0 if _is_wide() else 14.0, Color(0.58, 0.76, 0.91), 1, 2.0)
+
+
+func _draw_exit() -> void:
+	var cx := S.x * 0.5
+	_txt(_tr("MISSÃO CONCLUÍDA", "MISSION COMPLETE"), Vector2(cx, S.y * 0.38), 50.0 if _is_wide() else 34.0, Color(0.55, 0.92, 1.0), 1, 6.0)
+	_txt(_tr("Você pode fechar esta aba com segurança.", "You can safely close this browser tab."), Vector2(cx, S.y * 0.5), 24.0 if _is_wide() else 17.0, Color(0.82, 0.91, 1.0), 1, 3.0)
 
 
 func _draw_play() -> void:
@@ -991,13 +1345,13 @@ func _draw_play() -> void:
 	var locked := -1
 	if phase == Phase.ACTIVE:
 		for i in asteroids.size():
-			if _ast_world(asteroids[i]).distance_to(cam) < AST_RADIUS * 0.95:
+			if _ast_world(asteroids[i]).distance_to(cam) < _asteroid_world_radius() * 0.95:
 				locked = i
 	for i in asteroids.size():
 		var a: Dictionary = asteroids[i]
 		var ad: float = ast_d + float(a["off"])
 		var c := _proj(_ast_world(a), ad)
-		_draw_asteroid(c, AST_RADIUS * K / ad, a, 1.0 if i == locked else 0.0)
+		_draw_asteroid(c, _asteroid_world_radius() * K / ad, a, 1.0 if i == locked else 0.0)
 
 	# --- alerta de impacto ---
 	var frac := clampf((D_FAR - ast_d) / (D_FAR - D_NEAR), 0.0, 1.0)
@@ -1015,15 +1369,18 @@ func _draw_play() -> void:
 		var col: Color = f["col"]
 		_txt_px(f["txt"], f["p"], 46.0 * K * (1.0 + 0.3 * minf(tt * 4.0, 1.0)), Color(col, clampf((1.2 - tt) * 2.0, 0.0, 1.0)), 1, 6.0 * K)
 
-	if banner_timer > 0.0 and banner_text != "":
+	if not is_halted and banner_timer > 0.0 and banner_text != "":
 		var al := clampf(banner_timer * 2.0, 0.0, 1.0)
-		_txt(banner_text, Vector2(S.x * 0.5, S.y * 0.42), 96.0, Color(1.0, 0.9, 0.4, al), 1, 10.0)
-		_txt(banner_sub, Vector2(S.x * 0.5, S.y * 0.42 + 78.0 * K), 34.0, Color(0.8, 0.95, 1.0, al), 1, 5.0)
+		var banner_size := 96.0 if _is_wide() else 54.0
+		var banner_gap := 78.0 if _is_wide() else 48.0
+		var subtitle_size := 34.0 if _is_wide() else 22.0
+		_txt(banner_text, Vector2(S.x * 0.5, S.y * 0.42), banner_size, Color(1.0, 0.9, 0.4, al), 1, 8.0)
+		_txt(banner_sub, Vector2(S.x * 0.5, S.y * 0.42 + banner_gap * U), subtitle_size, Color(0.8, 0.95, 1.0, al), 1, 4.0)
 
 	if is_halted:
-		draw_rect(Rect2(0, 0, S.x, S.y), Color(0, 0, 0, 0.55))
-		_txt("PAUSADO", S.y * Vector2(0.0, 0.0) + Vector2(S.x * 0.5, S.y * 0.45), 90.0, Color(1, 1, 1), 1, 10.0)
-		_txt("Pressione P (ou toque na tela) para continuar", Vector2(S.x * 0.5, S.y * 0.58), 28.0, Color(0.8, 0.95, 1.0), 1, 5.0)
+		draw_rect(Rect2(0, 0, S.x, S.y), Color(0.005, 0.02, 0.06, 0.72))
+		_txt(_tr("PAUSADO", "PAUSED"), Vector2(S.x * 0.5, S.y * 0.43), 64.0, Color(0.96, 0.98, 1.0), 1, 8.0)
+		_txt(_tr("Sua missão está salva neste dispositivo.", "Your mission is saved on this device."), Vector2(S.x * 0.5, S.y * 0.49), 20.0, Color(0.68, 0.84, 0.96), 1, 2.0)
 
 
 func _draw_cockpit() -> void:
@@ -1062,80 +1419,104 @@ func _draw_crosshair(locked: bool) -> void:
 
 func _draw_hud(frac: float) -> void:
 	var cx := S.x * 0.5
-	# painel de pontos
-	var hp := Rect2(16.0 * K, 16.0 * K, 250.0 * K, 118.0 * K)
-	draw_style_box(sb_panel, hp)
-	_txt("PONTOS", Vector2(hp.position.x + 16.0 * K, hp.position.y + 22.0 * K), 18.0, Color(0.5, 0.95, 1.0), 0, 3.0)
-	_txt("%06d" % score, Vector2(hp.position.x + 16.0 * K, hp.position.y + 56.0 * K), 40.0, Color(1, 1, 1), 0, 5.0)
-	var prog := "Pergunta %d" % (answered + 1)
+	var compact := not _is_wide()
+	var prog := _tr("Pergunta %d", "Question %d") % (answered + 1)
 	if not endless:
 		prog += " / %d" % (QUESTIONS_PER_LEVEL * LEVELS_IN_MISSION)
-	_txt("NÍVEL %d   %s" % [_level(), prog], Vector2(hp.position.x + 16.0 * K, hp.position.y + 90.0 * K), 18.0, Color(0.85, 0.95, 1.0), 0, 3.0)
+	if compact:
+		var compact_panel := Rect2(10.0 * U, 8.0 * U, S.x - 20.0 * U, 54.0 * U)
+		draw_style_box(sb_panel, compact_panel)
+		_txt(_tr("PONTOS", "SCORE"), Vector2(compact_panel.position.x + 12.0 * U, compact_panel.position.y + 16.0 * U), 14.0, Color(0.5, 0.95, 1.0), 0, 2.0)
+		_txt("%06d" % score, Vector2(compact_panel.position.x + 12.0 * U, compact_panel.position.y + 42.0 * U), 26.0, Color(1, 1, 1), 0, 3.0)
+		_txt(_tr("NÍVEL %d", "LEVEL %d") % _level(), Vector2(compact_panel.position.x + 126.0 * U, compact_panel.position.y + 18.0 * U), 15.0, Color(0.85, 0.95, 1.0), 0, 2.0)
+		_txt(prog, Vector2(compact_panel.position.x + 126.0 * U, compact_panel.position.y + 42.0 * U), 14.0, Color(0.75, 0.87, 0.98), 0, 2.0)
+		for j in START_LIVES:
+			var hc := Vector2(S.x - 88.0 * U - float(START_LIVES - 1 - j) * 22.0 * U, compact_panel.position.y + 18.0 * U)
+			var pts := _heart_pts(hc, 12.0 * U)
+			if j < lives:
+				draw_colored_polygon(pts, Color(1.0, 0.25, 0.4))
+			else:
+				var closed := pts.duplicate()
+				closed.append(pts[0])
+				draw_polyline(closed, Color(0.6, 0.35, 0.45, 0.8), 1.5 * U, true)
+		var compact_question := Rect2(10.0 * U, 70.0 * U, S.x - 20.0 * U, 54.0 * U)
+		draw_style_box(sb_panel, compact_question)
+		_txt(question_text, compact_question.get_center(), 30.0, Color(1, 1, 1), 1, 4.0)
+		var compact_bar := Rect2(compact_question.position.x, compact_question.end.y + 7.0 * U, compact_question.size.x, 6.0 * U)
+		draw_rect(compact_bar, Color(0.05, 0.1, 0.2, 0.8))
+		if phase == Phase.ACTIVE:
+			var bar_color := Color(0.3, 1.0, 0.6).lerp(Color(1.0, 0.3, 0.25), frac)
+			draw_rect(Rect2(compact_bar.position, Vector2(compact_bar.size.x * (1.0 - frac), compact_bar.size.y)), bar_color)
+		if feedback_text != "":
+			var compact_feedback_color := Color(0.5, 1.0, 0.7) if feedback_good else Color(1.0, 0.5, 0.45)
+			_txt(feedback_text, Vector2(cx, compact_bar.end.y + 25.0 * U), 19.0, compact_feedback_color, 1, 2.0)
+		if streak >= 2:
+			_txt(_tr("SEQUÊNCIA x%d", "STREAK x%d") % streak, Vector2(cx, compact_bar.end.y + 52.0 * U), 15.0, Color(1.0, 0.8, 0.42), 1, 2.0)
+		return
+
+	var hp := Rect2(16.0 * U, 16.0 * U, 250.0 * U, 118.0 * U)
+	draw_style_box(sb_panel, hp)
+	_txt(_tr("PONTOS", "SCORE"), Vector2(hp.position.x + 16.0 * U, hp.position.y + 22.0 * U), 18.0, Color(0.5, 0.95, 1.0), 0, 3.0)
+	_txt("%06d" % score, Vector2(hp.position.x + 16.0 * U, hp.position.y + 56.0 * U), 40.0, Color(1, 1, 1), 0, 5.0)
+	_txt(_tr("NÍVEL %d   %s", "LEVEL %d   %s") % [_level(), prog], Vector2(hp.position.x + 16.0 * U, hp.position.y + 90.0 * U), 18.0, Color(0.85, 0.95, 1.0), 0, 3.0)
 	if streak >= 2:
-		_txt("SEQUÊNCIA x%d" % streak, Vector2(hp.position.x + 16.0 * K, hp.position.y + 150.0 * K), 20.0, Color(1.0, 0.85, 0.3), 0, 4.0)
-
-	# pergunta
-	var pw := 640.0 * K
-	var pr := Rect2(cx - pw * 0.5, 16.0 * K, pw, 92.0 * K)
+		_txt(_tr("SEQUÊNCIA x%d", "STREAK x%d") % streak, Vector2(hp.position.x + 16.0 * U, hp.position.y + 150.0 * U), 20.0, Color(1.0, 0.85, 0.3), 0, 4.0)
+	var pw := minf(640.0 * U, S.x - 300.0 * U)
+	var pr := Rect2(cx - pw * 0.5, 16.0 * U, pw, 92.0 * U)
 	draw_style_box(sb_panel, pr)
-	_txt(question_text, pr.get_center(), 52.0, Color(1, 1, 1), 1, 6.0)
-
-	# barra de impacto
-	var br := Rect2(cx - pw * 0.5, pr.end.y + 10.0 * K, pw, 9.0 * K)
+	_txt(question_text, pr.get_center(), 45.0, Color(1, 1, 1), 1, 5.0)
+	var br := Rect2(cx - pw * 0.5, pr.end.y + 10.0 * U, pw, 9.0 * U)
 	draw_rect(br, Color(0.05, 0.1, 0.2, 0.8))
 	if phase == Phase.ACTIVE:
 		var col := Color(0.3, 1.0, 0.6).lerp(Color(1.0, 0.3, 0.25), frac)
 		draw_rect(Rect2(br.position, Vector2(br.size.x * (1.0 - frac), br.size.y)), col)
-
-	# feedback
 	if feedback_text != "":
 		var fc := Color(0.5, 1.0, 0.7) if feedback_good else Color(1.0, 0.5, 0.45)
-		_txt(feedback_text, Vector2(cx, br.end.y + 42.0 * K), 40.0, fc, 1, 7.0)
-
-	# vidas
+		_txt(feedback_text, Vector2(cx, br.end.y + 42.0 * U), 34.0, fc, 1, 5.0)
 	for j in START_LIVES:
-		var hc := Vector2(S.x - 90.0 * K - float(START_LIVES - 1 - j) * 46.0 * K, 42.0 * K)
-		var pts := _heart_pts(hc, 22.0 * K)
+		var hc := Vector2(S.x - 82.0 * U - float(START_LIVES - 1 - j) * 40.0 * U, 42.0 * U)
+		var pts := _heart_pts(hc, 20.0 * U)
 		if j < lives:
 			draw_colored_polygon(pts, Color(1.0, 0.25, 0.4))
 		else:
 			var closed := pts.duplicate()
 			closed.append(pts[0])
-			draw_polyline(closed, Color(0.6, 0.35, 0.45, 0.8), 2.0 * K, true)
+			draw_polyline(closed, Color(0.6, 0.35, 0.45, 0.8), 2.0 * U, true)
 
 
 func _draw_touch_controls() -> void:
+	if not touch_mode and not OS.has_feature("mobile") and _is_wide():
+		return
 	var fc := _fire_center()
 	var pressed := _touch_fire() or Input.is_key_pressed(KEY_SPACE)
-	draw_circle(fc, 80.0 * K, Color(1.0, 0.3, 0.25, 0.45 if pressed else 0.25))
-	draw_arc(fc, 80.0 * K, 0.0, TAU, 40, Color(1.0, 0.6, 0.5, 0.8), 3.0 * K, true)
-	_txt("FOGO", fc, 30.0, Color(1, 1, 1, 0.95), 1, 4.0)
-	if touch_mode:
-		var jc := _joy_center()
-		draw_circle(jc, 90.0 * K, Color(0.3, 0.8, 1.0, 0.18))
-		draw_arc(jc, 90.0 * K, 0.0, TAU, 40, Color(0.5, 0.95, 1.0, 0.7), 3.0 * K, true)
-		draw_circle(jc + _touch_dir() * 55.0 * K, 36.0 * K, Color(0.6, 0.95, 1.0, 0.7))
+	draw_circle(fc, 58.0 * U, Color(1.0, 0.3, 0.25, 0.42 if pressed else 0.22))
+	draw_arc(fc, 58.0 * U, 0.0, TAU, 40, Color(1.0, 0.6, 0.5, 0.82), 2.5 * U, true)
+	_txt(_tr("FOGO", "FIRE"), fc, 19.0, Color(1, 1, 1, 0.95), 1, 3.0)
+	var jc := _joy_center()
+	draw_circle(jc, 78.0 * U, Color(0.3, 0.8, 1.0, 0.12))
+	draw_arc(jc, 78.0 * U, 0.0, TAU, 40, Color(0.5, 0.95, 1.0, 0.68), 2.5 * U, true)
+	draw_circle(jc + _touch_dir() * 44.0 * U, 28.0 * U, Color(0.6, 0.95, 1.0, 0.66))
 
 
 func _draw_end(win: bool) -> void:
 	var cx := S.x * 0.5
 	if win:
-		_txt("MISSÃO CONCLUÍDA!", Vector2(cx, S.y * 0.12), 76.0, Color(1.0, 0.88, 0.35), 1, 10.0)
+		_txt(_tr("MISSÃO CONCLUÍDA!", "MISSION COMPLETE!"), Vector2(cx, S.y * 0.12), 58.0 if _is_wide() else 36.0, Color(1.0, 0.82, 0.4), 1, 8.0)
 		for i in 3:
 			var col := Color(1.0, 0.85, 0.25) if i < lives else Color(0.35, 0.35, 0.45, 0.7)
 			draw_colored_polygon(_star_pts(Vector2(cx + float(i - 1) * 110.0 * K, S.y * 0.27), 46.0 * K), col)
 	else:
-		_txt("FIM DE JOGO", Vector2(cx, S.y * 0.16), 90.0, Color(1.0, 0.4, 0.4), 1, 10.0)
+		_txt(_tr("FIM DE JOGO", "GAME OVER"), Vector2(cx, S.y * 0.16), 68.0 if _is_wide() else 46.0, Color(1.0, 0.4, 0.4), 1, 9.0)
 	var acc := int(round(correct_count * 100.0 / maxf(1.0, float(answered))))
 	var y := S.y * (0.39 if win else 0.33)
-	_txt("Pontuação: %d" % score, Vector2(cx, y), 44.0, Color(1, 1, 1), 1, 6.0)
-	_txt("Acertos: %d de %d  (%d%%)" % [correct_count, answered, acc], Vector2(cx, y + 54.0 * K), 28.0, Color(0.8, 0.95, 1.0), 1, 5.0)
+	_txt(_tr("Pontuação: %d", "Score: %d") % score, Vector2(cx, y), 38.0 if _is_wide() else 28.0, Color(1, 1, 1), 1, 5.0)
+	_txt(_tr("Acertos: %d de %d  (%d%%)", "Correct: %d of %d  (%d%%)") % [correct_count, answered, acc], Vector2(cx, y + 50.0 * U), 23.0 if _is_wide() else 18.0, Color(0.8, 0.95, 1.0), 1, 4.0)
 	if new_record:
-		_txt("NOVO RECORDE!", Vector2(cx, y + 100.0 * K), 30.0, Color(1.0, 0.85, 0.3), 1, 5.0)
+		_txt(_tr("NOVO RECORDE!", "NEW RECORD!"), Vector2(cx, y + 92.0 * U), 25.0 if _is_wide() else 18.0, Color(1.0, 0.82, 0.4), 1, 4.0)
 	else:
-		_txt("Recorde: %d" % best_score, Vector2(cx, y + 100.0 * K), 24.0, Color(1.0, 0.85, 0.3), 1, 5.0)
+		_txt(_tr("Recorde: %d", "Best: %d") % best_score, Vector2(cx, y + 92.0 * U), 22.0 if _is_wide() else 17.0, Color(1.0, 0.82, 0.4), 1, 3.0)
 	if not win:
-		_txt("Quase lá! Treine mais um pouco e tente de novo.", Vector2(cx, y + 150.0 * K), 24.0, Color(0.7, 0.9, 1.0), 1, 4.0)
+		_txt(_tr("Quase lá! Tente novamente.", "Almost there. Try again."), Vector2(cx, y + 134.0 * U), 21.0 if _is_wide() else 16.0, Color(0.7, 0.9, 1.0), 1, 3.0)
 
 
 func _muzzle(side: float) -> Vector2:
