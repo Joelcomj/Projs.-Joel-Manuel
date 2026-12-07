@@ -71,7 +71,6 @@ var bolts: Array = []
 var particles: Array = []
 var rings: Array = []
 var floaters: Array = []
-var stars: Array = []
 var star_speed := 0.2
 var shake := 0.0
 var flash := 0.0
@@ -93,17 +92,18 @@ var sb_btn_hover: StyleBoxFlat
 var sb_primary: StyleBoxFlat
 var sb_panel: StyleBoxFlat
 
+var sb_holo: StyleBoxFlat
+var env: Node2D
+var locked_idx := -1
+
+const HUD_CYAN := Color(0.45, 0.9, 1.0)
+const HUD_AMBER := Color(1.0, 0.76, 0.3)
+const HUD_RED := Color(1.0, 0.33, 0.28)
+const HUD_GREEN := Color(0.42, 1.0, 0.66)
+const HULL := Color(0.022, 0.035, 0.065, 0.95)
+const SpaceEnv := preload("res://space_env.gd")
+
 var menu_asts: Array = []
-var nebulas := [
-	{"p": Vector2(0.20, 0.30), "r": 420.0, "col": Color(0.45, 0.20, 0.85)},
-	{"p": Vector2(0.80, 0.65), "r": 380.0, "col": Color(0.10, 0.55, 0.80)},
-	{"p": Vector2(0.55, 0.10), "r": 300.0, "col": Color(0.85, 0.20, 0.55)},
-]
-var planets := [
-	{"p": Vector2(0.13, 0.30), "r": 74.0, "col": Color(0.25, 0.55, 0.95), "ring": false, "par": 0.05},
-	{"p": Vector2(0.87, 0.24), "r": 50.0, "col": Color(0.95, 0.52, 0.30), "ring": true, "par": 0.08},
-	{"p": Vector2(0.74, 0.80), "r": 30.0, "col": Color(0.62, 0.42, 0.92), "ring": false, "par": 0.12},
-]
 var rock_colors := [
 	Color(0.38, 0.31, 0.36), Color(0.31, 0.34, 0.44),
 	Color(0.42, 0.34, 0.27), Color(0.30, 0.38, 0.36),
@@ -117,6 +117,8 @@ func _ready() -> void:
 	randomize()
 	_update_size()
 	get_viewport().size_changed.connect(_update_size)
+	env = SpaceEnv.new()
+	add_child(env)
 	fx = Node2D.new()
 	var mat := CanvasItemMaterial.new()
 	mat.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
@@ -124,7 +126,6 @@ func _ready() -> void:
 	add_child(fx)
 	fx.draw.connect(_draw_fx)
 	_make_styles()
-	_init_stars()
 	_init_menu_asteroids()
 	_load_best()
 	_init_audio()
@@ -141,6 +142,13 @@ func _make_styles() -> void:
 	sb_btn_hover = _sb(Color(0.08, 0.30, 0.50, 0.98), Color(0.75, 1.0, 1.0), 4)
 	sb_primary = _sb(Color(0.05, 0.30, 0.20, 0.95), Color(0.45, 1.0, 0.65), 3)
 	sb_panel = _sb(Color(0.02, 0.05, 0.14, 0.82), Color(0.30, 0.75, 1.0, 0.8), 2)
+	sb_holo = StyleBoxFlat.new()
+	sb_holo.bg_color = Color(0.02, 0.06, 0.12, 0.58)
+	sb_holo.border_color = Color(HUD_CYAN, 0.32)
+	sb_holo.set_border_width_all(1)
+	sb_holo.set_corner_radius_all(5)
+	sb_holo.shadow_color = Color(HUD_CYAN, 0.10)
+	sb_holo.shadow_size = 8
 
 
 func _sb(bg: Color, border: Color, bw: int) -> StyleBoxFlat:
@@ -152,12 +160,6 @@ func _sb(bg: Color, border: Color, bw: int) -> StyleBoxFlat:
 	s.shadow_color = Color(border, 0.35)
 	s.shadow_size = 10
 	return s
-
-
-func _init_stars() -> void:
-	stars.clear()
-	for i in 230:
-		stars.append(Vector3(randf_range(-1000, 1000), randf_range(-700, 700), randf_range(0.2, 6.0)))
 
 
 func _init_menu_asteroids() -> void:
@@ -321,6 +323,8 @@ func _start_intro() -> void:
 	feedback_timer = 1.9
 	question_text = "Prepare-se!"
 	asteroids.clear()
+	if answered > 0:
+		env.next_panorama()
 	_play("level")
 
 
@@ -661,7 +665,6 @@ func _process(delta: float) -> void:
 	if state == State.PLAYING:
 		target_speed = 0.3 + _speed() * 2.5
 	star_speed = lerpf(star_speed, target_speed, 1.0 - exp(-2.0 * dt))
-	_update_stars(dt)
 	_update_fx(dt)
 
 	if state == State.PLAYING:
@@ -670,20 +673,12 @@ func _process(delta: float) -> void:
 	else:
 		var drift := Vector2(sin(t * 0.3) * 120.0, cos(t * 0.23) * 70.0)
 		cam = cam.lerp(drift, 1.0 - exp(-1.5 * dt))
+	env.step(dt, cam, star_speed, K, S)
 
 	var sh := Vector2(randf_range(-1.0, 1.0), randf_range(-1.0, 1.0)) * shake
 	position = sh
 	queue_redraw()
 	fx.queue_redraw()
-
-
-func _update_stars(dt: float) -> void:
-	for i in stars.size():
-		var s: Vector3 = stars[i]
-		s.z -= star_speed * dt
-		if s.z < 0.2:
-			s = Vector3(randf_range(-1000, 1000), randf_range(-700, 700), 6.0)
-		stars[i] = s
 
 
 func _update_fx(dt: float) -> void:
@@ -781,7 +776,6 @@ func _fire() -> void:
 # DESENHO
 # ---------------------------------------------------------------
 func _draw() -> void:
-	_draw_background()
 	match state:
 		State.MENU:
 			_draw_menu()
@@ -797,57 +791,6 @@ func _draw() -> void:
 	_draw_sound_icon()
 	if flash > 0.0:
 		draw_rect(Rect2(-60, -60, S.x + 120, S.y + 120), Color(flash_color, minf(flash, 0.4)))
-
-
-func _draw_background() -> void:
-	var c1 := Color(0.01, 0.02, 0.07)
-	var c2 := Color(0.07, 0.03, 0.15)
-	draw_polygon(
-		PackedVector2Array([Vector2(-60, -60), Vector2(S.x + 60, -60), Vector2(S.x + 60, S.y + 60), Vector2(-60, S.y + 60)]),
-		PackedColorArray([c1, c1, c2, c2]))
-	for nb in nebulas:
-		var np: Vector2 = nb["p"]
-		var c := Vector2(S.x * np.x, S.y * np.y) - cam * 0.02 * K
-		var nr: float = nb["r"]
-		var ncol: Color = nb["col"]
-		for i in 7:
-			draw_circle(c, nr * K * (1.0 - float(i) * 0.12), Color(ncol, 0.035))
-	for pl in planets:
-		var pp: Vector2 = pl["p"]
-		var par: float = pl["par"]
-		var c := Vector2(S.x * pp.x, S.y * pp.y) - cam * par * K
-		_draw_planet(c, float(pl["r"]) * K, pl["col"], pl["ring"])
-	for sv in stars:
-		var s: Vector3 = sv
-		var base := Vector2(s.x, s.y) - cam * 0.6
-		var c := S * 0.5 + base * K / s.z
-		if c.x < -50.0 or c.x > S.x + 50.0 or c.y < -50.0 or c.y > S.y + 50.0:
-			continue
-		var ctail := S * 0.5 + base * K / (s.z + star_speed * 0.09 + 0.01)
-		var b := clampf(1.25 - s.z * 0.2, 0.12, 1.0)
-		draw_line(ctail, c, Color(0.75, 0.88, 1.0, b), maxf(1.0, 1.7 * K / s.z), true)
-
-
-func _draw_planet(c: Vector2, r: float, col: Color, ring: bool) -> void:
-	for i in 4:
-		draw_circle(c, r * (1.25 - float(i) * 0.06), Color(col.lightened(0.3), 0.05))
-	if ring:
-		_draw_ring(c, r, col, true)
-	draw_circle(c, r, col.darkened(0.55))
-	for i in 8:
-		var f := float(i) / 7.0
-		draw_circle(c + Vector2(-0.28, -0.28) * r * f, r * (1.0 - 0.55 * f), col.darkened(0.55).lerp(col.lightened(0.25), f))
-	if ring:
-		_draw_ring(c, r, col, false)
-
-
-func _draw_ring(c: Vector2, r: float, col: Color, back: bool) -> void:
-	draw_set_transform(c, -0.35, Vector2(1.0, 0.3))
-	var a0 := PI if back else 0.0
-	for k in 3:
-		draw_arc(Vector2.ZERO, r * (1.55 + float(k) * 0.16), a0, a0 + PI, 40,
-			Color(col.lightened(0.4), 0.55 - float(k) * 0.12), r * 0.06, true)
-	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
 func _draw_asteroid(c: Vector2, r: float, a: Dictionary, glow: float = 0.0) -> void:
@@ -897,16 +840,6 @@ func _txt_px(text: String, pos: Vector2, size_px: float, col: Color, align: int 
 	if outline_px > 0.0:
 		draw_string_outline(font, p, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, int(outline_px), Color(0.0, 0.02, 0.08, 0.92))
 	draw_string(font, p, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, col)
-
-
-func _heart_pts(c: Vector2, s: float) -> PackedVector2Array:
-	var pts := PackedVector2Array()
-	for i in 28:
-		var a := TAU * float(i) / 28.0
-		var x := 16.0 * pow(sin(a), 3.0)
-		var y := -(13.0 * cos(a) - 5.0 * cos(2.0 * a) - 2.0 * cos(3.0 * a) - cos(4.0 * a))
-		pts.append(c + Vector2(x, y) * (s / 17.0))
-	return pts
 
 
 func _star_pts(c: Vector2, r: float) -> PackedVector2Array:
@@ -988,16 +921,16 @@ func _draw_howto() -> void:
 
 func _draw_play() -> void:
 	# --- asteroides ---
-	var locked := -1
+	locked_idx = -1
 	if phase == Phase.ACTIVE:
 		for i in asteroids.size():
 			if _ast_world(asteroids[i]).distance_to(cam) < AST_RADIUS * 0.95:
-				locked = i
+				locked_idx = i
 	for i in asteroids.size():
 		var a: Dictionary = asteroids[i]
 		var ad: float = ast_d + float(a["off"])
 		var c := _proj(_ast_world(a), ad)
-		_draw_asteroid(c, AST_RADIUS * K / ad, a, 1.0 if i == locked else 0.0)
+		_draw_asteroid(c, AST_RADIUS * K / ad, a, 1.0 if i == locked_idx else 0.0)
 
 	# --- alerta de impacto ---
 	var frac := clampf((D_FAR - ast_d) / (D_FAR - D_NEAR), 0.0, 1.0)
@@ -1005,9 +938,13 @@ func _draw_play() -> void:
 		var pulse := 0.5 + 0.5 * sin(t * 12.0)
 		draw_rect(Rect2(0, 0, S.x, S.y), Color(1.0, 0.1, 0.1, 0.22 * pulse * (frac - 0.7) / 0.3), false, 12.0 * K)
 
+	if locked_idx >= 0:
+		_draw_lock_brackets(asteroids[locked_idx])
+	_draw_nav_ladder()
+	_draw_crosshair(locked_idx >= 0)
 	_draw_cockpit()
-	_draw_crosshair(locked >= 0)
 	_draw_hud(frac)
+	_draw_warnings(frac)
 	_draw_touch_controls()
 
 	for f in floaters:
@@ -1022,8 +959,113 @@ func _draw_play() -> void:
 
 	if is_halted:
 		draw_rect(Rect2(0, 0, S.x, S.y), Color(0, 0, 0, 0.55))
-		_txt("PAUSADO", S.y * Vector2(0.0, 0.0) + Vector2(S.x * 0.5, S.y * 0.45), 90.0, Color(1, 1, 1), 1, 10.0)
+		_txt("PAUSADO", Vector2(S.x * 0.5, S.y * 0.45), 90.0, Color(1, 1, 1), 1, 10.0)
 		_txt("Pressione P (ou toque na tela) para continuar", Vector2(S.x * 0.5, S.y * 0.58), 28.0, Color(0.8, 0.95, 1.0), 1, 5.0)
+
+
+# ---------------------------------------------------------------
+# CABINE E HUD HOLOGRÁFICO
+# ---------------------------------------------------------------
+## Painel translúcido com linhas de varredura, faixa holográfica e cantos em destaque.
+func _holo_panel(r: Rect2, accent: Color) -> void:
+	draw_style_box(sb_holo, r)
+	var step := maxf(3.0, 4.0 * K)
+	var y := r.position.y + step
+	while y < r.end.y - 2.0:
+		draw_line(Vector2(r.position.x + 2.0, y), Vector2(r.end.x - 2.0, y), Color(accent, 0.03), 1.0)
+		y += step
+	var band := r.position.y + fposmod(t * 36.0 * K, r.size.y)
+	draw_line(Vector2(r.position.x + 2.0, band), Vector2(r.end.x - 2.0, band), Color(accent, 0.07), 2.0 * K)
+	var L := minf(14.0 * K, r.size.y * 0.3)
+	var w := 2.0 * K
+	var c := Color(accent, 0.9)
+	var p0 := r.position
+	var p1 := Vector2(r.end.x, r.position.y)
+	var p2 := r.end
+	var p3 := Vector2(r.position.x, r.end.y)
+	draw_line(p0, p0 + Vector2(L, 0), c, w)
+	draw_line(p0, p0 + Vector2(0, L), c, w)
+	draw_line(p1, p1 + Vector2(-L, 0), c, w)
+	draw_line(p1, p1 + Vector2(0, L), c, w)
+	draw_line(p2, p2 + Vector2(-L, 0), c, w)
+	draw_line(p2, p2 + Vector2(0, -L), c, w)
+	draw_line(p3, p3 + Vector2(L, 0), c, w)
+	draw_line(p3, p3 + Vector2(0, -L), c, w)
+
+
+func _seg_bar(r: Rect2, value: float, col: Color, n: int) -> void:
+	var gap := maxf(1.0, 2.0 * K)
+	var sw := (r.size.x - gap * float(n - 1)) / float(n)
+	var lit := int(round(clampf(value, 0.0, 1.0) * float(n)))
+	for i in n:
+		var x := r.position.x + float(i) * (sw + gap)
+		draw_rect(Rect2(x, r.position.y, sw, r.size.y), Color(col, 0.9) if i < lit else Color(col, 0.12))
+
+
+func _label(text: String, pos: Vector2, col: Color = Color(HUD_CYAN, 0.75), align: int = 0) -> void:
+	_txt_px(text, pos, 15.0 * K, col, align, 2.0 * K)
+
+
+func _hex_pts(c: Vector2, r: float) -> PackedVector2Array:
+	var pts := PackedVector2Array()
+	for i in 6:
+		var a := PI / 6.0 + float(i) * PI / 3.0
+		pts.append(c + Vector2(cos(a), sin(a)) * r)
+	return pts
+
+
+func _draw_lock_brackets(a: Dictionary) -> void:
+	var ad: float = ast_d + float(a["off"])
+	var c := _proj(_ast_world(a), ad)
+	var r := AST_RADIUS * K / ad * 1.38 * (1.0 + 0.05 * sin(t * 10.0))
+	var L := r * 0.35
+	var w := 2.5 * K
+	for sx in [-1.0, 1.0]:
+		for sy in [-1.0, 1.0]:
+			var corner := c + Vector2(sx, sy) * r
+			draw_line(corner, corner - Vector2(sx * L, 0.0), HUD_AMBER, w, true)
+			draw_line(corner, corner - Vector2(0.0, sy * L), HUD_AMBER, w, true)
+	_txt_px("ALVO TRAVADO", c + Vector2(0.0, -r - 14.0 * K), 15.0 * K, HUD_AMBER, 1, 3.0 * K)
+
+
+## Indicador de atitude: linha do horizonte e escada de arfagem que inclinam com a nave.
+func _draw_nav_ladder() -> void:
+	var c := S * 0.5
+	var roll := clampf(-cam_vel.x * 0.00045, -0.28, 0.28)
+	var pitch := clampf(cam_vel.y * 0.06, -40.0, 40.0) * K
+	var col := Color(HUD_CYAN, 0.32)
+	var faint := Color(HUD_CYAN, 0.18)
+	draw_set_transform(c, roll, Vector2.ONE)
+	for side in [-1.0, 1.0]:
+		var x0: float = side * 72.0 * K
+		var x1: float = side * 150.0 * K
+		draw_line(Vector2(x0, pitch), Vector2(x1, pitch), col, 2.0 * K, true)
+		draw_line(Vector2(x1, pitch), Vector2(x1, pitch + 8.0 * K), col, 2.0 * K, true)
+		for k in [-1.0, 1.0]:
+			var y: float = pitch + k * 64.0 * K
+			for s in 3:
+				var dx: float = side * (88.0 + float(s) * 18.0) * K
+				draw_line(Vector2(dx, y), Vector2(dx + side * 10.0 * K, y), faint, 1.5 * K, true)
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	_txt_px("NAV  X %+d   Y %+d" % [int(cam.x), int(-cam.y)], c + Vector2(0.0, 78.0 * K), 14.0 * K, Color(HUD_CYAN, 0.5), 1, 2.0 * K)
+
+
+func _draw_crosshair(locked: bool) -> void:
+	var c := S * 0.5
+	var col := HUD_AMBER if locked else Color(HUD_CYAN, 0.9)
+	var r := (20.0 if locked else 26.0) * K
+	for k in 4:
+		var a0 := float(k) * PI * 0.5 + PI * 0.25 - 0.5
+		draw_arc(c, r, a0, a0 + 1.0, 12, col, 2.0 * K, true)
+	var spin := t * (1.6 if locked else 0.35)
+	for k in 12:
+		var d := Vector2.from_angle(spin + float(k) * TAU / 12.0)
+		var l := (7.0 if k % 3 == 0 else 3.5) * K
+		draw_line(c + d * (r + 12.0 * K), c + d * (r + 12.0 * K + l), Color(col, 0.55), 1.5 * K, true)
+	for side in [-1.0, 1.0]:
+		var p := c + Vector2(side * (r + 30.0 * K), 0.0)
+		draw_polyline(PackedVector2Array([p + Vector2(0.0, -6.0 * K), p + Vector2(side * 6.0 * K, 0.0), p + Vector2(0.0, 6.0 * K)]), col, 2.0 * K, true)
+	draw_circle(c, 2.5 * K, col)
 
 
 func _draw_cockpit() -> void:
@@ -1031,90 +1073,220 @@ func _draw_cockpit() -> void:
 	draw_set_transform(off, 0.0, Vector2.ONE)
 	var W := S.x
 	var H := S.y
-	var dash := PackedVector2Array([
-		Vector2(-20, H + 20), Vector2(-20, H - 80.0 * K), Vector2(W * 0.10, H - 48.0 * K),
-		Vector2(W * 0.30, H - 34.0 * K), Vector2(W * 0.70, H - 34.0 * K),
-		Vector2(W * 0.90, H - 48.0 * K), Vector2(W + 20, H - 80.0 * K), Vector2(W + 20, H + 20)])
-	draw_colored_polygon(dash, Color(0.03, 0.05, 0.10, 0.96))
-	draw_polyline(dash.slice(1, 7), Color(0.3, 0.85, 1.0, 0.75), 2.5 * K, true)
-	var lp := PackedVector2Array([Vector2(-20, H * 0.20), Vector2(W * 0.018, H * 0.20), Vector2(W * 0.06, H - 52.0 * K), Vector2(-20, H - 80.0 * K)])
-	var rp := PackedVector2Array([Vector2(W + 20, H * 0.20), Vector2(W * 0.982, H * 0.20), Vector2(W * 0.94, H - 52.0 * K), Vector2(W + 20, H - 80.0 * K)])
-	draw_colored_polygon(lp, Color(0.03, 0.05, 0.10, 0.96))
-	draw_colored_polygon(rp, Color(0.03, 0.05, 0.10, 0.96))
-	draw_line(lp[1], lp[2], Color(0.3, 0.85, 1.0, 0.6), 2.0 * K, true)
-	draw_line(rp[1], rp[2], Color(0.3, 0.85, 1.0, 0.6), 2.0 * K, true)
+	var cx := W * 0.5
+	var edge := Color(HUD_CYAN, 0.55)
+	var bevel := Color(HUD_CYAN, 0.14)
+
+	# reflexos sutis no vidro do canopy
+	draw_line(Vector2(W * 0.60, -10.0), Vector2(W * 0.78, H * 0.62), Color(0.6, 0.85, 1.0, 0.022), 46.0 * K)
+	draw_line(Vector2(W * 0.66, -10.0), Vector2(W * 0.81, H * 0.50), Color(0.6, 0.85, 1.0, 0.016), 12.0 * K)
+
+	# pilares do canopy
+	var warn := phase == Phase.ACTIVE and ast_d < D_NEAR + 0.5
+	for side in [-1.0, 1.0]:
+		var pts := PackedVector2Array([
+			Vector2(-20.0, -20.0), Vector2(W * 0.12, -20.0), Vector2(W * 0.032, H * 0.30),
+			Vector2(W * 0.020, H - 90.0 * K), Vector2(-20.0, H - 70.0 * K)])
+		if side > 0.0:
+			for i in pts.size():
+				pts[i] = Vector2(W - pts[i].x, pts[i].y)
+		draw_colored_polygon(pts, HULL)
+		draw_polyline(PackedVector2Array([pts[1], pts[2], pts[3]]), edge, 2.0 * K, true)
+		var bo := Vector2(side * 6.0 * K, 0.0)
+		draw_polyline(PackedVector2Array([pts[1] + bo, pts[2] + bo, pts[3] + bo]), bevel, 1.5 * K, true)
+		for k in 3:
+			var lp: Vector2 = pts[2].lerp(pts[3], 0.3 + 0.2 * float(k)) + Vector2(side * 10.0 * K, 0.0)
+			var led := Color(HUD_CYAN, 0.35 + 0.25 * sin(t * 2.0 + float(k)))
+			if warn and k == 1:
+				led = Color(HUD_RED, 0.5 + 0.5 * sin(t * 14.0))
+			draw_circle(lp, 2.5 * K, led)
+
+	# console com o alojamento central do radar
+	var con := PackedVector2Array([
+		Vector2(-20.0, H + 20.0), Vector2(-20.0, H - 70.0 * K), Vector2(W * 0.20, H - 78.0 * K),
+		Vector2(cx - 150.0 * K, H - 90.0 * K), Vector2(cx - 108.0 * K, H - 134.0 * K),
+		Vector2(cx + 108.0 * K, H - 134.0 * K), Vector2(cx + 150.0 * K, H - 90.0 * K),
+		Vector2(W * 0.80, H - 78.0 * K), Vector2(W + 20.0, H - 70.0 * K), Vector2(W + 20.0, H + 20.0)])
+	draw_colored_polygon(con, HULL)
+	draw_polyline(con.slice(1, 9), edge, 2.0 * K, true)
+	var inset := PackedVector2Array()
+	for i in range(1, 9):
+		inset.append(con[i] + Vector2(0.0, 7.0 * K))
+	draw_polyline(inset, bevel, 1.5 * K, true)
+
+	_draw_instruments()
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
-func _draw_crosshair(locked: bool) -> void:
-	var c := S * 0.5
-	var col := Color(0.4, 1.0, 1.0, 0.9)
-	var r := 28.0 * K
-	if locked:
-		col = Color(1.0, 0.85, 0.3, 1.0)
-		r = 22.0 * K
-	draw_arc(c, r, 0.0, TAU, 40, col, 2.5 * K, true)
-	for k in 4:
-		var d := Vector2.from_angle(float(k) * PI / 2.0)
-		draw_line(c + d * (r + 4.0 * K), c + d * (r + 16.0 * K), col, 2.5 * K, true)
-	draw_circle(c, 3.0 * K, col)
+func _draw_instruments() -> void:
+	var H := S.y
+	var cx := S.x * 0.5
+	_draw_radar(Vector2(cx, H - 68.0 * K), 56.0 * K)
+
+	# painel esquerdo: energia do laser e motor
+	var lp := Rect2(cx - 410.0 * K, H - 72.0 * K, 236.0 * K, 60.0 * K)
+	_holo_panel(lp, HUD_CYAN)
+	var energy := clampf(1.0 - fire_cd / 0.22, 0.0, 1.0)
+	_label("ENERGIA", lp.position + Vector2(12.0, 18.0) * K)
+	_seg_bar(Rect2(lp.position.x + 98.0 * K, lp.position.y + 12.0 * K, 126.0 * K, 12.0 * K), energy,
+		HUD_CYAN if energy >= 1.0 else HUD_AMBER, 10)
+	var thrust := clampf(cam_vel.length() / 640.0, 0.0, 1.0)
+	var eng := "MANOBRA" if thrust > 0.25 else "NOMINAL"
+	_label("MOTOR", lp.position + Vector2(12.0, 44.0) * K)
+	_label(eng, lp.position + Vector2(98.0, 44.0) * K, HUD_CYAN if thrust > 0.25 else HUD_GREEN)
+	for k in 5:
+		var h := (4.0 + 12.0 * clampf(thrust * 1.2 + 0.25 + 0.15 * sin(t * 18.0 + float(k) * 1.7), 0.0, 1.0)) * K
+		var x := lp.end.x - (12.0 + float(4 - k) * 7.0) * K
+		draw_rect(Rect2(x, lp.position.y + 52.0 * K - h, 4.0 * K, h), Color(HUD_GREEN, 0.75))
+
+	# painel direito: velocidade e distância ao alvo
+	var rp := Rect2(cx + 174.0 * K, H - 72.0 * K, 236.0 * K, 60.0 * K)
+	_holo_panel(rp, HUD_CYAN)
+	_label("VELOCIDADE", rp.position + Vector2(12.0, 18.0) * K)
+	_txt_px("%d km/s" % int(star_speed * 11800.0), Vector2(rp.end.x - 12.0 * K, rp.position.y + 18.0 * K), 17.0 * K, Color(1, 1, 1), 2, 2.0 * K)
+	_label("DIST. ALVO", rp.position + Vector2(12.0, 42.0) * K)
+	var dist_txt := "-----"
+	var dist_col := Color(1, 1, 1, 0.6)
+	if phase == Phase.ACTIVE:
+		dist_txt = "%d km" % int(maxf(0.0, ast_d - D_NEAR) * 4200.0)
+		dist_col = Color(1, 1, 1).lerp(HUD_RED, clampf((D_NEAR + 0.6 - ast_d) / 0.6, 0.0, 1.0))
+	_txt_px(dist_txt, Vector2(rp.end.x - 12.0 * K, rp.position.y + 42.0 * K), 17.0 * K, dist_col, 2, 2.0 * K)
+	var sp_frac := clampf(star_speed / (0.3 + SPEED_MAX * 2.5), 0.0, 1.0)
+	draw_rect(Rect2(rp.position.x + 12.0 * K, rp.end.y - 8.0 * K, (rp.size.x - 24.0 * K), 3.0 * K), Color(HUD_CYAN, 0.15))
+	draw_rect(Rect2(rp.position.x + 12.0 * K, rp.end.y - 8.0 * K, (rp.size.x - 24.0 * K) * sp_frac, 3.0 * K), Color(HUD_CYAN, 0.85))
+
+
+## Radar visto de cima: frente para cima, asteroides e planetas próximos.
+func _draw_radar(c: Vector2, rr: float) -> void:
+	draw_circle(c, rr + 6.0 * K, Color(0.01, 0.03, 0.06, 0.92))
+	draw_circle(c, rr, Color(0.03, 0.12, 0.16, 0.75))
+	for k in 3:
+		var outer := k == 2
+		draw_arc(c, rr * float(k + 1) / 3.0, 0.0, TAU, 48, Color(HUD_CYAN, 0.6 if outer else 0.16), (2.0 if outer else 1.0) * K, true)
+	draw_line(c - Vector2(rr, 0.0), c + Vector2(rr, 0.0), Color(HUD_CYAN, 0.12), 1.0)
+	draw_line(c - Vector2(0.0, rr), c + Vector2(0.0, rr), Color(HUD_CYAN, 0.12), 1.0)
+	var sweep := fmod(t * 2.0, TAU)
+	for k in 10:
+		var a := sweep - float(k) * 0.06
+		draw_line(c, c + Vector2.from_angle(a) * rr, Color(HUD_CYAN, 0.3 * (1.0 - float(k) / 10.0)), 2.0 * K, true)
+
+	for b in env.bodies:
+		if b["dead"] or b.has("host"):
+			continue
+		var z: float = b["z"]
+		if z > 45.0:
+			continue
+		var rel: Vector2 = Vector2(b["pos"]) - cam
+		var p := (Vector2(rel.x / 7000.0, -z / 45.0) * rr).limit_length(rr - 3.0 * K)
+		draw_circle(c + p, clampf(float(b["R"]) / z * 0.02, 1.5, 4.5) * K, Color(1.0, 0.7, 0.4, 0.55))
+
+	if phase == Phase.ACTIVE:
+		for i in asteroids.size():
+			var a: Dictionary = asteroids[i]
+			var rel := _ast_world(a) - cam
+			var ad: float = ast_d + float(a["off"])
+			var p := (Vector2(rel.x / (WORLD_X * 2.2), -(ad - D_NEAR) / (D_FAR + 0.2 - D_NEAR)) * rr).limit_length(rr - 4.0 * K)
+			var since := fposmod(sweep - p.angle(), TAU)
+			var glow := 0.45 + 0.55 * exp(-since * 2.0)
+			var col := HUD_AMBER if i == locked_idx else Color(0.55, 1.0, 0.8)
+			draw_circle(c + p, 3.2 * K, Color(col, glow))
+
+	draw_colored_polygon(PackedVector2Array([c + Vector2(0.0, -6.0) * K, c + Vector2(-4.5, 4.0) * K, c + Vector2(4.5, 4.0) * K]), HUD_CYAN)
 
 
 func _draw_hud(frac: float) -> void:
 	var cx := S.x * 0.5
-	# painel de pontos
-	var hp := Rect2(16.0 * K, 16.0 * K, 250.0 * K, 118.0 * K)
-	draw_style_box(sb_panel, hp)
-	_txt("PONTOS", Vector2(hp.position.x + 16.0 * K, hp.position.y + 22.0 * K), 18.0, Color(0.5, 0.95, 1.0), 0, 3.0)
-	_txt("%06d" % score, Vector2(hp.position.x + 16.0 * K, hp.position.y + 56.0 * K), 40.0, Color(1, 1, 1), 0, 5.0)
-	var prog := "Pergunta %d" % (answered + 1)
+	# painel da missão
+	var hp := Rect2(16.0 * K, 16.0 * K, 262.0 * K, 112.0 * K)
+	_holo_panel(hp, HUD_CYAN)
+	_label("MISSÃO", hp.position + Vector2(16.0, 20.0) * K)
+	_label("PONTOS", Vector2(hp.end.x - 16.0 * K, hp.position.y + 20.0 * K), Color(HUD_CYAN, 0.5), 2)
+	_txt("%06d" % score, Vector2(hp.position.x + 16.0 * K, hp.position.y + 55.0 * K), 40.0, Color(1, 1, 1), 0, 4.0)
+	var prog := "PERGUNTA %d" % (answered + 1)
 	if not endless:
-		prog += " / %d" % (QUESTIONS_PER_LEVEL * LEVELS_IN_MISSION)
-	_txt("NÍVEL %d   %s" % [_level(), prog], Vector2(hp.position.x + 16.0 * K, hp.position.y + 90.0 * K), 18.0, Color(0.85, 0.95, 1.0), 0, 3.0)
+		prog += "/%d" % (QUESTIONS_PER_LEVEL * LEVELS_IN_MISSION)
+	_txt_px("NÍVEL %d  •  %s" % [_level(), prog], Vector2(hp.position.x + 16.0 * K, hp.position.y + 92.0 * K), 16.0 * K, Color(0.85, 0.95, 1.0), 0, 2.0 * K)
 	if streak >= 2:
-		_txt("SEQUÊNCIA x%d" % streak, Vector2(hp.position.x + 16.0 * K, hp.position.y + 150.0 * K), 20.0, Color(1.0, 0.85, 0.3), 0, 4.0)
+		_txt("SEQUÊNCIA x%d" % streak, Vector2(hp.position.x + 16.0 * K, hp.end.y + 22.0 * K), 20.0, HUD_AMBER, 0, 4.0)
 
-	# pergunta
+	# pergunta (objetivo da missão)
 	var pw := 640.0 * K
 	var pr := Rect2(cx - pw * 0.5, 16.0 * K, pw, 92.0 * K)
-	draw_style_box(sb_panel, pr)
-	_txt(question_text, pr.get_center(), 52.0, Color(1, 1, 1), 1, 6.0)
+	_holo_panel(pr, HUD_CYAN)
+	_label("OBJETIVO", pr.position + Vector2(16.0, 16.0) * K, Color(HUD_CYAN, 0.6))
+	_label("PROXIMIDADE", Vector2(pr.end.x - 16.0 * K, pr.position.y + 16.0 * K), Color(HUD_CYAN, 0.45), 2)
+	_txt(question_text, pr.get_center() + Vector2(0.0, 6.0 * K), 52.0, Color(1, 1, 1), 1, 6.0)
 
-	# barra de impacto
-	var br := Rect2(cx - pw * 0.5, pr.end.y + 10.0 * K, pw, 9.0 * K)
-	draw_rect(br, Color(0.05, 0.1, 0.2, 0.8))
-	if phase == Phase.ACTIVE:
-		var col := Color(0.3, 1.0, 0.6).lerp(Color(1.0, 0.3, 0.25), frac)
-		draw_rect(Rect2(br.position, Vector2(br.size.x * (1.0 - frac), br.size.y)), col)
+	# barra de proximidade segmentada
+	var br := Rect2(pr.position.x, pr.end.y + 10.0 * K, pw, 9.0 * K)
+	var n := 40
+	var gap := maxf(1.0, 2.0 * K)
+	var sw := (br.size.x - gap * float(n - 1)) / float(n)
+	var lit := int(round((1.0 - frac) * float(n))) if phase == Phase.ACTIVE else 0
+	for i in n:
+		var x := br.position.x + float(i) * (sw + gap)
+		var sc := HUD_GREEN.lerp(HUD_RED, float(i) / float(n - 1) * 0.3 + frac * 0.7)
+		draw_rect(Rect2(x, br.position.y, sw, br.size.y), Color(sc, 0.9) if i < lit else Color(HUD_CYAN, 0.1))
 
 	# feedback
 	if feedback_text != "":
 		var fc := Color(0.5, 1.0, 0.7) if feedback_good else Color(1.0, 0.5, 0.45)
 		_txt(feedback_text, Vector2(cx, br.end.y + 42.0 * K), 40.0, fc, 1, 7.0)
 
-	# vidas
+	# escudos (vidas)
+	var critical := lives == 1
+	var sp := Rect2(S.x - 66.0 * K - 14.0 * K - 196.0 * K, 16.0 * K, 196.0 * K, 50.0 * K)
+	_holo_panel(sp, HUD_RED if critical else HUD_CYAN)
+	_label("ESCUDOS", sp.position + Vector2(14.0, 25.0) * K, Color(HUD_RED, 0.9) if critical else Color(HUD_CYAN, 0.75))
 	for j in START_LIVES:
-		var hc := Vector2(S.x - 90.0 * K - float(START_LIVES - 1 - j) * 46.0 * K, 42.0 * K)
-		var pts := _heart_pts(hc, 22.0 * K)
+		var hc := Vector2(sp.position.x + 112.0 * K + float(j) * 30.0 * K, sp.get_center().y)
+		var pts := _hex_pts(hc, 12.0 * K)
+		var closed := pts.duplicate()
+		closed.append(pts[0])
 		if j < lives:
-			draw_colored_polygon(pts, Color(1.0, 0.25, 0.4))
+			var fill := Color(HUD_GREEN, 0.8)
+			if critical:
+				fill = Color(HUD_RED, 0.55 + 0.35 * sin(t * 6.0))
+			draw_colored_polygon(pts, fill)
+			draw_polyline(closed, Color(1, 1, 1, 0.6), 1.5 * K, true)
 		else:
-			var closed := pts.duplicate()
-			closed.append(pts[0])
-			draw_polyline(closed, Color(0.6, 0.35, 0.45, 0.8), 2.0 * K, true)
+			draw_polyline(closed, Color(HUD_RED, 0.45), 1.5 * K, true)
+
+
+func _draw_warnings(frac: float) -> void:
+	var msg := ""
+	var col := HUD_RED
+	var blink := 0.55 + 0.45 * sin(t * 9.0)
+	if phase == Phase.ACTIVE and frac > 0.72:
+		msg = "ALERTA: COLISÃO IMINENTE"
+	elif lives == 1 and state == State.PLAYING:
+		msg = "ESCUDOS CRÍTICOS"
+		col = HUD_AMBER
+		blink = 0.8
+	if msg == "":
+		return
+	var w := 330.0 * K
+	var r := Rect2(S.x * 0.5 - w * 0.5, S.y - 184.0 * K, w, 32.0 * K)
+	draw_rect(r, Color(col.darkened(0.75), 0.6 * blink))
+	draw_rect(r, Color(col, 0.85 * blink), false, 1.5 * K)
+	for side in [-1.0, 1.0]:
+		var tc := Vector2(r.get_center().x + side * (w * 0.5 - 18.0 * K), r.get_center().y)
+		draw_colored_polygon(PackedVector2Array([tc + Vector2(0.0, -8.0) * K, tc + Vector2(-8.0, 7.0) * K, tc + Vector2(8.0, 7.0) * K]), Color(col, blink))
+	_txt_px(msg, r.get_center(), 16.0 * K, Color(col.lightened(0.35), 0.6 + 0.4 * blink), 1, 2.0 * K)
 
 
 func _draw_touch_controls() -> void:
 	var fc := _fire_center()
 	var pressed := _touch_fire() or Input.is_key_pressed(KEY_SPACE)
-	draw_circle(fc, 80.0 * K, Color(1.0, 0.3, 0.25, 0.45 if pressed else 0.25))
-	draw_arc(fc, 80.0 * K, 0.0, TAU, 40, Color(1.0, 0.6, 0.5, 0.8), 3.0 * K, true)
+	draw_circle(fc, 80.0 * K, Color(HUD_RED, 0.32 if pressed else 0.16))
+	draw_arc(fc, 80.0 * K, 0.0, TAU, 48, Color(HUD_RED.lightened(0.3), 0.85), 2.5 * K, true)
+	draw_arc(fc, 66.0 * K, t * 1.5, t * 1.5 + PI * 1.4, 32, Color(HUD_RED, 0.5), 1.5 * K, true)
 	_txt("FOGO", fc, 30.0, Color(1, 1, 1, 0.95), 1, 4.0)
 	if touch_mode:
 		var jc := _joy_center()
-		draw_circle(jc, 90.0 * K, Color(0.3, 0.8, 1.0, 0.18))
-		draw_arc(jc, 90.0 * K, 0.0, TAU, 40, Color(0.5, 0.95, 1.0, 0.7), 3.0 * K, true)
-		draw_circle(jc + _touch_dir() * 55.0 * K, 36.0 * K, Color(0.6, 0.95, 1.0, 0.7))
+		draw_circle(jc, 90.0 * K, Color(HUD_CYAN, 0.12))
+		draw_arc(jc, 90.0 * K, 0.0, TAU, 48, Color(HUD_CYAN, 0.7), 2.5 * K, true)
+		draw_circle(jc + _touch_dir() * 55.0 * K, 36.0 * K, Color(HUD_CYAN, 0.55))
 
 
 func _draw_end(win: bool) -> void:
